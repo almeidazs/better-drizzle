@@ -480,6 +480,29 @@ describe('better-drizzle/zod - generated schemas', () => {
 		ctx.close();
 	});
 
+	test('where schema accepts single AND/OR objects and to-one shorthands', () => {
+		const ctx = createZodContext();
+		const where = ctx.client.posts.$zod.where;
+
+		expect(
+			where.parse({
+				AND: { published: true },
+				OR: { score: { gte: 1 } },
+			}),
+		).toEqual({ AND: { published: true }, OR: { score: { gte: 1 } } });
+		expect(where.parse({ author: { name: 'Alice' } })).toEqual({
+			author: { name: 'Alice' },
+		});
+		expect(where.parse({ author: { is: { name: 'Alice' } } })).toEqual({
+			author: { is: { name: 'Alice' } },
+		});
+		expect(where.parse({ author: { isNot: null } })).toEqual({
+			author: { isNot: null },
+		});
+		expect(where.parse({ author: null })).toEqual({ author: null });
+		ctx.close();
+	});
+
 	test('orderBy schema accepts object and array forms', () => {
 		const ctx = createZodContext();
 

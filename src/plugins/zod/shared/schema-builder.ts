@@ -653,9 +653,9 @@ export const createWhereSchema = <Schema extends AnySchema>(
 	const shape: Record<string, z.ZodTypeAny> = Object.create(null);
 	const self = z.lazy(() => entry.schemas.where);
 
-	shape.AND = z.array(self).optional();
+	shape.AND = z.union([self, z.array(self)]).optional();
 	shape.NOT = z.union([self, z.array(self)]).optional();
-	shape.OR = z.array(self).optional();
+	shape.OR = z.union([self, z.array(self)]).optional();
 
 	for (const [columnName, columnSchema] of Object.entries(
 		entry.schemas.select.shape,
@@ -685,13 +685,22 @@ export const createWhereSchema = <Schema extends AnySchema>(
 					}),
 					behavior,
 				).optional()
-			: applyUnknownKeys(
-					z.object({
-						is: z.union([targetWhere, z.null()]).optional(),
-						isNot: z.union([targetWhere, z.null()]).optional(),
-					}),
-					behavior,
-				).optional();
+			: z
+					.union([
+						z.null(),
+						applyUnknownKeys(
+							z.object({
+								is: z.union([targetWhere, z.null()]).optional(),
+								isNot: z
+									.union([targetWhere, z.null()])
+									.optional(),
+							}),
+							behavior,
+						).refine((value) => 'is' in value || 'isNot' in value),
+						// Shorthand: a related where means `is`.
+						targetWhere,
+					])
+					.optional();
 	}
 
 	return applySchemaBlock(

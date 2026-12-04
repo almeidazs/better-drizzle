@@ -57,16 +57,19 @@ type RelationWhereInput<
 				>;
 			}
 		: RelationFor<Schema, Name, RelationName> extends One<string, boolean>
-			? {
-					is?: WhereInput<
-						Schema,
-						RelatedNameFor<Schema, Name, RelationName>
-					> | null;
-					isNot?: WhereInput<
-						Schema,
-						RelatedNameFor<Schema, Name, RelationName>
-					> | null;
-				}
+			?
+					| {
+							is?: WhereInput<
+								Schema,
+								RelatedNameFor<Schema, Name, RelationName>
+							> | null;
+							isNot?: WhereInput<
+								Schema,
+								RelatedNameFor<Schema, Name, RelationName>
+							> | null;
+					  }
+					// Shorthand: null means no related row.
+					| null
 			: never;
 
 /**
@@ -117,9 +120,9 @@ export type WhereInput<
 	Name extends TableKey<Schema>,
 > = {
 	/** Logical AND – all sub-conditions must match. */
-	AND?: WhereInput<Schema, Name>[];
-	/** Logical OR – at least one sub-condition must match. */
-	OR?: WhereInput<Schema, Name>[];
+	AND?: WhereInput<Schema, Name> | WhereInput<Schema, Name>[];
+	/** Logical OR – at least one sub-condition must match; `[]` matches no rows. */
+	OR?: WhereInput<Schema, Name> | WhereInput<Schema, Name>[];
 	/** Logical NOT – negates the sub-condition(s). */
 	NOT?: WhereInput<Schema, Name> | WhereInput<Schema, Name>[];
 } & {

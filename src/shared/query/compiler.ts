@@ -75,6 +75,70 @@ const isScalarFilter = (value: unknown): value is Record<string, unknown> => {
 	);
 };
 
+const SCALAR_FILTER_KEYS = new Set([
+	'contains',
+	'endsWith',
+	'equals',
+	'gt',
+	'gte',
+	'in',
+	'lt',
+	'lte',
+	'mode',
+	'not',
+	'notIn',
+	'startsWith',
+]);
+
+const TO_ONE_FILTER_KEYS = new Set(['is', 'isNot']);
+const TO_MANY_FILTER_KEYS = new Set(['every', 'none', 'some']);
+
+const invalidWhereError = (
+	message: string,
+	details: Record<string, unknown>,
+	table?: string,
+) =>
+	new BetterDrizzleError({
+		code: BetterDrizzleErrorCode.InvalidArgs,
+		details,
+		message,
+		operation: 'where',
+		table,
+	});
+
+const unknownOperatorError = (field: string, operator: string) =>
+	invalidWhereError(
+		`Unknown filter operator "${operator}" for field "${field}".`,
+		{ field, operator },
+	);
+
+/**
+ * Throws on an operator-like object compared to a string, number, bigint, or
+ * boolean column: no such value equals an object, so the filter is a typo.
+ */
+const assertNoOperatorObject = (
+	column: AnyColumn,
+	value: object,
+	field: string,
+) => {
+	const prototype = Object.getPrototypeOf(value);
+	if (prototype !== Object.prototype && prototype !== null) return;
+	const dataType = (column as { dataType?: string }).dataType;
+	if (
+		dataType === undefined ||
+		!(
+			dataType.startsWith('string') ||
+			dataType.startsWith('number') ||
+			dataType.startsWith('bigint') ||
+			dataType.startsWith('boolean')
+		)
+	)
+		return;
+	for (const key in value)
+		if ((value as Record<string, unknown>)[key] !== undefined)
+			throw unknownOperatorError(field, key);
+};
+
 export const orderDirection = (value: unknown): 'asc' | 'desc' =>
 	value === 'desc' || (isPlainObject(value) && value.direction === 'desc')
 		? 'desc'
@@ -230,12 +294,20 @@ const compileScalarFilter = (
 	column: AnyColumn,
 	value: unknown,
 	dialect?: string,
+	field: string = (column as { name?: string }).name ?? '',
 ): SQL | undefined => {
 	if (value === undefined) return;
 	if (value === null) return isNull(column);
-	if (!isScalarFilter(value)) return eq(column, bind(column, value));
+	if (!isScalarFilter(value)) {
+		if (typeof value === 'object')
+			assertNoOperatorObject(column, value, field);
+		return eq(column, bind(column, value));
+	}
 
 	const filter = value;
+	for (const key in filter)
+		if (!SCALAR_FILTER_KEYS.has(key) && filter[key] !== undefined)
+			throw unknownOperatorError(field, key);
 	const conditions: SQL[] = [];
 	const insensitive = filter.mode === 'insensitive';
 
@@ -322,7 +394,7 @@ const compileScalarFilter = (
 		const nested =
 			insensitive && isPatternValue(filter.not)
 				? lowerEq(column, encode(column, filter.not))
-				: compileScalarFilter(column, filter.not, dialect);
+				: compileScalarFilter(column, filter.not, dialect, field);
 		if (nested) conditions.push(not(nested));
 	}
 
@@ -955,12 +1027,30 @@ const andWith = (left: SQL | undefined, right: SQL) =>
 const compileRelationFilter = <Schema extends AnySchema, Meta>(
 	context: WhereCompilerContext<Schema, Meta>,
 	relationName: string,
-	value: unknown,
+	filter: unknown,
 ) => {
-	if (!isPlainObject(value)) return;
-
+	if (filter === undefined) return;
 	const relationState = context.runtime.relations[relationName];
 	if (!relationState) return;
+
+	let value = filter;
+	// A to-one relation takes Prisma's shorthands: `author: null` means no
+	// related row, and a where object without `is`/`isNot` means `is`.
+	if (relationState.kind === 'one')
+		if (value === null) value = { is: null };
+		else if (isPlainObject(value) && !('is' in value || 'isNot' in value))
+			value = { is: value };
+	if (!isPlainObject(value))
+		throw invalidWhereError(
+			`Relation filter "${relationName}" on "${context.runtime.dbName}" must be an object.`,
+			{ relation: relationName },
+			context.runtime.dbName,
+		);
+	const operators =
+		relationState.kind === 'one' ? TO_ONE_FILTER_KEYS : TO_MANY_FILTER_KEYS;
+	for (const key in value)
+		if (!operators.has(key) && value[key] !== undefined)
+			throw unknownOperatorError(relationName, key);
 
 	const relationRuntime = getTableRuntime(context, relationState.tableName);
 	// Under the relational query builder the parent table is aliased to its
@@ -1261,7 +1351,15 @@ export const compileWhereInput = <Schema extends AnySchema, Meta>(
 	for (const key in where) {
 		const value = where[key];
 
-		if (key === 'AND' && Array.isArray(value)) {
+		if (key === 'AND') {
+			if (!Array.isArray(value)) {
+				const clause = compileWhereInput(
+					context,
+					value as CompilableWhere,
+				);
+				if (clause) conditions.push(clause);
+				continue;
+			}
 			const nested: SQL[] = [];
 
 			for (const entry of value) {
@@ -1276,18 +1374,34 @@ export const compileWhereInput = <Schema extends AnySchema, Meta>(
 			continue;
 		}
 
-		if (key === 'OR' && Array.isArray(value)) {
+		if (key === 'OR') {
+			if (!Array.isArray(value)) {
+				const clause = compileWhereInput(
+					context,
+					value as CompilableWhere,
+				);
+				if (clause) conditions.push(clause);
+				continue;
+			}
+			// Like Prisma: no branch matches nothing, and a branch without a
+			// condition (`{}`) matches every row, so the OR adds no condition.
 			const nested: SQL[] = [];
+			let matchesAll = false;
 
 			for (const entry of value) {
+				if (entry === undefined) continue;
 				const clause = compileWhereInput(
 					context,
 					entry as Record<string, unknown>,
 				);
+				// Keep compiling so later branches are still validated.
 				if (clause) nested.push(clause);
+				else matchesAll = true;
 			}
-			const clause = or(...nested);
-			if (clause) conditions.push(clause);
+			if (!matchesAll)
+				conditions.push(
+					nested.length ? (or(...nested) as SQL) : sql`false`,
+				);
 			continue;
 		}
 
@@ -1323,7 +1437,12 @@ export const compileWhereInput = <Schema extends AnySchema, Meta>(
 					operation: 'where',
 					table: context.runtime.dbName,
 				});
-			continue;
+			if (value === undefined) continue;
+			throw invalidWhereError(
+				`Unknown field "${key}" in where for table "${context.runtime.dbName}".`,
+				{ field: key },
+				context.runtime.dbName,
+			);
 		}
 
 		const field = context.rootAlias
@@ -1403,7 +1522,12 @@ export const compileWhereInput = <Schema extends AnySchema, Meta>(
 			continue;
 		}
 
-		const scalarFilter = compileScalarFilter(field, value, context.dialect);
+		const scalarFilter = compileScalarFilter(
+			field,
+			value,
+			context.dialect,
+			key,
+		);
 		if (scalarFilter) conditions.push(scalarFilter);
 	}
 
