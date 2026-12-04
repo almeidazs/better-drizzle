@@ -66,6 +66,14 @@ const client = better(drizzle({ client: pool, relations }));
 
 Also check that `select` and `include` are not used at the same level: that throws `select and include cannot be used at the same query level.` See [relations](/docs/querying/relations).
 
+### A write rejects a field
+
+**Message:** `Unknown field "nmae" in create data for table "users".` (code `INVALID_ARGS`, with the key in `details.field` and, for `createMany` and `upsertMany`, the row in `details.index`).
+
+**Why:** a `data`, `create`, or `update` key is neither a column nor a relation of the table, usually a typo or a field from another table. `createMany`, `updateMany`, and `upsertMany` take columns only, so a relation key throws there too. Keys whose value is `undefined` are skipped.
+
+**Fix:** use the column's property name from the Drizzle table, not the database column name, and drop fields the table does not have.
+
 ### A relation cannot be loaded
 
 **Message:** `Relation "x" on "t" cannot be loaded: ...` or `... cannot be filtered: ...` (code `OPERATION_ERROR`, with the relation name in `details.relation`).
