@@ -179,7 +179,7 @@ await db
 
 `AND` and `OR` also take a single object instead of an array. `OR: []` matches no rows, and an `OR` branch with no condition (`{}`) matches every row.
 
-A key that is not a column or relation of the table, or an unknown operator such as `{ name: { search: 'x' } }`, throws `INVALID_ARGS` instead of being ignored. Keys whose value is `undefined` are skipped.
+A key that is not a column or relation of the table, an unknown operator such as `{ name: { search: 'x' } }`, or an operand of the wrong type such as `{ in: 'x' }` or `{ contains: 5 }` throws `INVALID_ARGS` instead of being ignored. Keys and operators whose value is `undefined` are skipped, and an empty filter (`name: {}`) adds no condition.
 
 <Callout title="Top-level keys are already AND-ed">
 	You only need explicit `AND` when you want to group an `OR` next to other

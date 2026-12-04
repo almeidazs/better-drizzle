@@ -1,8 +1,11 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
-import { sql } from 'drizzle-orm';
+import { defineRelations, sql } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/bun-sqlite';
+import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
-import { BetterDrizzleErrorCode, param } from '../../src';
+import { better, BetterDrizzleErrorCode, param } from '../../src';
 import { createTestContext, type TestContext } from './setup';
 
 let ctx: TestContext;
@@ -337,5 +340,151 @@ describe('unknown filter operators', () => {
 		expect(ids(await prepared.execute({ name: 'Bob' }))).toEqual([
 			bob().id,
 		]);
+	});
+});
+
+describe('filter operands', () => {
+	test.each([
+		['in', { in: 'Bob' }],
+		['notIn', { notIn: 'Bob' }],
+		['contains', { contains: 5 }],
+		['startsWith', { startsWith: null }],
+		['endsWith', { endsWith: ['b'] }],
+		['mode', { mode: 'insensitve', equals: 'bob' }],
+	])(
+		'an invalid %s operand throws instead of filtering nothing',
+		async (operator, filter) => {
+			await expect(
+				Promise.resolve(
+					ctx.better.users.findMany({
+						where: { name: filter } as never,
+					}),
+				),
+			).rejects.toMatchObject(
+				invalidArgs(
+					`Invalid value for filter operator "${operator}" on field "name".`,
+					{ field: 'name', operator },
+				),
+			);
+		},
+	);
+
+	test('undefined operands are skipped instead of compared to NULL', async () => {
+		const rows = await ctx.better.users.findMany({
+			where: { name: { equals: undefined, not: undefined } },
+		});
+
+		expect(rows).toHaveLength(ctx.seed.users.length);
+	});
+
+	test('an empty filter object filters nothing', async () => {
+		const rows = await ctx.better.users.findMany({
+			where: { name: {} } as never,
+		});
+
+		expect(rows).toHaveLength(ctx.seed.users.length);
+	});
+
+	test('mode default and equals null keep working', async () => {
+		expect(
+			ids(
+				await ctx.better.users.findMany({
+					where: { name: { equals: 'Bob', mode: 'default' } },
+				}),
+			),
+		).toEqual([bob().id]);
+		expect(
+			await ctx.better.users.findMany({
+				where: { name: { equals: null } } as never,
+			}),
+		).toEqual([]);
+	});
+});
+
+describe('relation filter values', () => {
+	test('an empty to-one filter means a related row exists', async () => {
+		const rows = await ctx.better.posts.findMany({
+			where: { author: {} } as never,
+		});
+
+		expect(rows).toHaveLength(ctx.seed.posts.length);
+	});
+
+	test('a sql fragment is not a relation filter', async () => {
+		for (const where of [{ author: sql`1 = 1` }, { posts: sql`1 = 1` }])
+			await expect(
+				Promise.resolve(
+					ctx.better['author' in where ? 'posts' : 'users'].findMany({
+						where: where as never,
+					}),
+				),
+			).rejects.toMatchObject({
+				code: BetterDrizzleErrorCode.InvalidArgs,
+			});
+	});
+
+	test('null OR entries are skipped', async () => {
+		const rows = await ctx.better.users.findMany({
+			where: { OR: [null, { name: 'Bob' }] } as never,
+		});
+
+		expect(ids(rows)).toEqual([bob().id]);
+	});
+});
+
+describe('object values by column type', () => {
+	const events = sqliteTable('events', {
+		id: integer('id').primaryKey(),
+		at: integer('at', { mode: 'timestamp' }).notNull(),
+		payload: text('payload', { mode: 'json' }).$type<{ kind: string }>(),
+	});
+	const setup = () => {
+		const sqlite = new Database(':memory:');
+		sqlite.run(
+			'CREATE TABLE events (id integer primary key, at integer not null, payload text)',
+		);
+		sqlite.run(
+			`INSERT INTO events VALUES (1, 1700000000, '{"kind":"a"}'), (2, 1800000000, '{"kind":"b"}')`,
+		);
+		const db = better(
+			drizzle({ client: sqlite, relations: defineRelations({ events }) }),
+		);
+		return { db, sqlite };
+	};
+
+	test('a date column rejects an operator-like object', async () => {
+		const { db, sqlite } = setup();
+
+		await expect(
+			Promise.resolve(
+				db.events.findMany({ where: { at: { after: 1 } } as never }),
+			),
+		).rejects.toMatchObject(
+			invalidArgs('Unknown filter operator "after" for field "at".', {
+				field: 'at',
+				operator: 'after',
+			}),
+		);
+		expect(
+			ids(
+				await db.events.findMany({
+					where: { at: { gte: new Date(1750000000 * 1000) } },
+				}),
+			),
+		).toEqual([2]);
+		sqlite.close();
+	});
+
+	test('a json column still compares a whole document', async () => {
+		const { db, sqlite } = setup();
+
+		expect(
+			ids(
+				await db.events.findMany({
+					where: { payload: { kind: 'b' } } as never,
+				}),
+			),
+		).toEqual([2]);
+		sqlite.close();
 	});
 });

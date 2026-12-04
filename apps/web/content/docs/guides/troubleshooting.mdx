@@ -68,9 +68,9 @@ Also check that `select` and `include` are not used at the same level: that thro
 
 ### A filter rejects a field or operator
 
-**Message:** `Unknown field "nmae" in where for table "users".` or `Unknown filter operator "search" for field "name".` (code `INVALID_ARGS`, with `details.field` and, for operators, `details.operator`).
+**Message:** `Unknown field "nmae" in where for table "users".`, `Unknown filter operator "search" for field "name".`, or `Invalid value for filter operator "in" on field "name".` (code `INVALID_ARGS`, with `details.field` and, for operators, `details.operator`).
 
-**Why:** a `where` key is neither a column nor a relation of the table, or a filter object uses an operator better-drizzle does not support. Ignoring it would widen the read to every row. A to-many relation filter takes `some`, `every`, or `none`, and a to-one filter takes `is`, `isNot`, a where object, or `null`.
+**Why:** a `where` key is neither a column nor a relation of the table, a filter object uses an operator better-drizzle does not support, or an operand has the wrong type (`in` takes an array, `contains` / `startsWith` / `endsWith` a string, `mode` `'default'` or `'insensitive'`). Ignoring it would widen the read to every row. A to-many relation filter takes `some`, `every`, or `none`, and a to-one filter takes `is`, `isNot`, a where object, or `null`.
 
 **Fix:** use the column's property name from the Drizzle table and a supported operator (see [filters](/docs/querying/filters)). For anything else, pass a Drizzle `sql` fragment as `where`.
 

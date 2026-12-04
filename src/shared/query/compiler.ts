@@ -75,23 +75,51 @@ const isScalarFilter = (value: unknown): value is Record<string, unknown> => {
 	);
 };
 
-const SCALAR_FILTER_KEYS = new Set([
-	'contains',
-	'endsWith',
-	'equals',
-	'gt',
-	'gte',
-	'in',
-	'lt',
-	'lte',
-	'mode',
-	'not',
-	'notIn',
-	'startsWith',
-]);
+// A switch beats a Set lookup here: this runs for every key of every filter.
+const isScalarOperator = (key: string) => {
+	switch (key) {
+		case 'contains':
+		case 'endsWith':
+		case 'equals':
+		case 'gt':
+		case 'gte':
+		case 'in':
+		case 'lt':
+		case 'lte':
+		case 'mode':
+		case 'not':
+		case 'notIn':
+		case 'startsWith':
+			return true;
+		default:
+			return false;
+	}
+};
 
 const TO_ONE_FILTER_KEYS = new Set(['is', 'isNot']);
 const TO_MANY_FILTER_KEYS = new Set(['every', 'none', 'some']);
+const NO_RELATED_ROW: Readonly<Record<string, unknown>> = Object.freeze({
+	is: null,
+});
+
+/** An object literal (`{ ... }`), not a Date, SQL, param, column, or array. */
+const isLiteralObject = (value: unknown): value is Record<string, unknown> => {
+	if (typeof value !== 'object' || value === null) return false;
+	const prototype = Object.getPrototypeOf(value);
+	return prototype === Object.prototype || prototype === null;
+};
+
+/** JSON, geometric, and custom columns compare whole objects; others never equal one. */
+const acceptsObjectValue = (column: AnyColumn) => {
+	const dataType = (column as { dataType?: string }).dataType;
+	return (
+		dataType !== undefined &&
+		(dataType.startsWith('custom') ||
+			(dataType.startsWith('object') &&
+				dataType !== 'object date' &&
+				dataType !== 'object buffer'))
+	);
+};
 
 const invalidWhereError = (
 	message: string,
@@ -112,32 +140,11 @@ const unknownOperatorError = (field: string, operator: string) =>
 		{ field, operator },
 	);
 
-/**
- * Throws on an operator-like object compared to a string, number, bigint, or
- * boolean column: no such value equals an object, so the filter is a typo.
- */
-const assertNoOperatorObject = (
-	column: AnyColumn,
-	value: object,
-	field: string,
-) => {
-	const prototype = Object.getPrototypeOf(value);
-	if (prototype !== Object.prototype && prototype !== null) return;
-	const dataType = (column as { dataType?: string }).dataType;
-	if (
-		dataType === undefined ||
-		!(
-			dataType.startsWith('string') ||
-			dataType.startsWith('number') ||
-			dataType.startsWith('bigint') ||
-			dataType.startsWith('boolean')
-		)
-	)
-		return;
-	for (const key in value)
-		if ((value as Record<string, unknown>)[key] !== undefined)
-			throw unknownOperatorError(field, key);
-};
+const invalidOperandError = (field: string, operator: string) =>
+	invalidWhereError(
+		`Invalid value for filter operator "${operator}" on field "${field}".`,
+		{ field, operator },
+	);
 
 export const orderDirection = (value: unknown): 'asc' | 'desc' =>
 	value === 'desc' || (isPlainObject(value) && value.direction === 'desc')
@@ -161,7 +168,7 @@ const compileSimpleWhere = (
 		if (value === undefined || runtime.relationNames.has(key)) return;
 
 		const column = runtime.columns[key];
-		if (!column || isScalarFilter(value) || isPlainObject(value)) return;
+		if (!column || isPlainObject(value)) return;
 
 		const field = rootAlias
 			? aliasedTableColumn(column, rootAlias)
@@ -293,25 +300,36 @@ const compilePattern = (
 const compileScalarFilter = (
 	column: AnyColumn,
 	value: unknown,
-	dialect?: string,
-	field: string = (column as { name?: string }).name ?? '',
+	dialect: string | undefined,
+	field: string,
 ): SQL | undefined => {
 	if (value === undefined) return;
 	if (value === null) return isNull(column);
-	if (!isScalarFilter(value)) {
-		if (typeof value === 'object')
-			assertNoOperatorObject(column, value, field);
-		return eq(column, bind(column, value));
+	if (!isLiteralObject(value)) return eq(column, bind(column, value));
+
+	// One pass splits operators from other keys. An object without operators
+	// is a value on JSON-like columns and a typo anywhere else; `{}` filters
+	// nothing, like Prisma.
+	let isFilter = false;
+	let unknown: string | undefined;
+	for (const key in value)
+		if (isScalarOperator(key)) isFilter = true;
+		else if (value[key] !== undefined) unknown ??= key;
+	if (!isFilter) {
+		if (acceptsObjectValue(column)) return eq(column, bind(column, value));
+		if (unknown !== undefined) throw unknownOperatorError(field, unknown);
+		return;
 	}
+	if (unknown !== undefined) throw unknownOperatorError(field, unknown);
 
 	const filter = value;
-	for (const key in filter)
-		if (!SCALAR_FILTER_KEYS.has(key) && filter[key] !== undefined)
-			throw unknownOperatorError(field, key);
 	const conditions: SQL[] = [];
-	const insensitive = filter.mode === 'insensitive';
+	const mode = filter.mode;
+	if (mode !== undefined && mode !== 'default' && mode !== 'insensitive')
+		throw invalidOperandError(field, 'mode');
+	const insensitive = mode === 'insensitive';
 
-	if ('equals' in filter)
+	if (filter.equals !== undefined)
 		conditions.push(
 			filter.equals === null
 				? isNull(column)
@@ -330,6 +348,7 @@ const compileScalarFilter = (
 		conditions.push(
 			compileListParam(column, filter.in, dialect, column, insensitive),
 		);
+	else if (filter.in !== undefined) throw invalidOperandError(field, 'in');
 	if (Array.isArray(filter.notIn))
 		conditions.push(
 			insensitive
@@ -348,6 +367,8 @@ const compileScalarFilter = (
 				),
 			),
 		);
+	else if (filter.notIn !== undefined)
+		throw invalidOperandError(field, 'notIn');
 	if (filter.lt !== undefined)
 		conditions.push(lt(column, bind(column, filter.lt)));
 	if (filter.lte !== undefined)
@@ -367,7 +388,8 @@ const compileScalarFilter = (
 				dialect,
 			),
 		);
-
+	else if (filter.contains !== undefined)
+		throw invalidOperandError(field, 'contains');
 	if (isPatternValue(filter.startsWith))
 		conditions.push(
 			compilePattern(
@@ -378,7 +400,8 @@ const compileScalarFilter = (
 				dialect,
 			),
 		);
-
+	else if (filter.startsWith !== undefined)
+		throw invalidOperandError(field, 'startsWith');
 	if (isPatternValue(filter.endsWith))
 		conditions.push(
 			compilePattern(
@@ -389,8 +412,10 @@ const compileScalarFilter = (
 				dialect,
 			),
 		);
+	else if (filter.endsWith !== undefined)
+		throw invalidOperandError(field, 'endsWith');
 
-	if ('not' in filter) {
+	if (filter.not !== undefined) {
 		const nested =
 			insensitive && isPatternValue(filter.not)
 				? lowerEq(column, encode(column, filter.not))
@@ -838,6 +863,8 @@ const compileArrayFilter = (
 		const lengthFilter = compileScalarFilter(
 			cardinality as unknown as AnyColumn,
 			value.length,
+			undefined,
+			'length',
 		);
 		if (lengthFilter) conditions.push(lengthFilter);
 	}
@@ -1033,24 +1060,26 @@ const compileRelationFilter = <Schema extends AnySchema, Meta>(
 	const relationState = context.runtime.relations[relationName];
 	if (!relationState) return;
 
-	let value = filter;
-	// A to-one relation takes Prisma's shorthands: `author: null` means no
-	// related row, and a where object without `is`/`isNot` means `is`.
-	if (relationState.kind === 'one')
-		if (value === null) value = { is: null };
-		else if (isPlainObject(value) && !('is' in value || 'isNot' in value))
-			value = { is: value };
-	if (!isPlainObject(value))
+	// A to-one relation takes Prisma's shorthands: `null` means no related
+	// row, and a where object without `is` / `isNot` means `is`.
+	const toOne = relationState.kind === 'one';
+	let value: Record<string, unknown>;
+	if (toOne && filter === null) value = NO_RELATED_ROW;
+	else if (!isLiteralObject(filter))
 		throw invalidWhereError(
 			`Relation filter "${relationName}" on "${context.runtime.dbName}" must be an object.`,
 			{ relation: relationName },
 			context.runtime.dbName,
 		);
-	const operators =
-		relationState.kind === 'one' ? TO_ONE_FILTER_KEYS : TO_MANY_FILTER_KEYS;
-	for (const key in value)
-		if (!operators.has(key) && value[key] !== undefined)
-			throw unknownOperatorError(relationName, key);
+	else if (toOne && !('is' in filter || 'isNot' in filter))
+		value = { is: filter };
+	else {
+		const operators = toOne ? TO_ONE_FILTER_KEYS : TO_MANY_FILTER_KEYS;
+		for (const key in filter)
+			if (!operators.has(key) && filter[key] !== undefined)
+				throw unknownOperatorError(relationName, key);
+		value = filter;
+	}
 
 	const relationRuntime = getTableRuntime(context, relationState.tableName);
 	// Under the relational query builder the parent table is aliased to its
@@ -1351,7 +1380,8 @@ export const compileWhereInput = <Schema extends AnySchema, Meta>(
 	for (const key in where) {
 		const value = where[key];
 
-		if (key === 'AND') {
+		if (key === 'AND' || key === 'OR') {
+			// Like Prisma, both take one where object as well as an array.
 			if (!Array.isArray(value)) {
 				const clause = compileWhereInput(
 					context,
@@ -1360,41 +1390,28 @@ export const compileWhereInput = <Schema extends AnySchema, Meta>(
 				if (clause) conditions.push(clause);
 				continue;
 			}
-			const nested: SQL[] = [];
-
-			for (const entry of value) {
-				const clause = compileWhereInput(
-					context,
-					entry as Record<string, unknown>,
-				);
-				if (clause) nested.push(clause);
-			}
-			const clause = and(...nested);
-			if (clause) conditions.push(clause);
-			continue;
-		}
-
-		if (key === 'OR') {
-			if (!Array.isArray(value)) {
-				const clause = compileWhereInput(
-					context,
-					value as CompilableWhere,
-				);
-				if (clause) conditions.push(clause);
+			if (key === 'AND') {
+				// Top-level conditions are already AND-ed together.
+				for (const entry of value) {
+					const clause = compileWhereInput(
+						context,
+						entry as CompilableWhere,
+					);
+					if (clause) conditions.push(clause);
+				}
 				continue;
 			}
-			// Like Prisma: no branch matches nothing, and a branch without a
-			// condition (`{}`) matches every row, so the OR adds no condition.
+			// No branch matches nothing; a branch without a condition (`{}`)
+			// matches every row, so the OR adds none. Every branch still
+			// compiles, so a bad key in a later one throws.
 			const nested: SQL[] = [];
 			let matchesAll = false;
-
 			for (const entry of value) {
-				if (entry === undefined) continue;
+				if (entry == null) continue;
 				const clause = compileWhereInput(
 					context,
-					entry as Record<string, unknown>,
+					entry as CompilableWhere,
 				);
-				// Keep compiling so later branches are still validated.
 				if (clause) nested.push(clause);
 				else matchesAll = true;
 			}
