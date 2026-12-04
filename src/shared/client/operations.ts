@@ -68,7 +68,6 @@ import {
 	buildLinkPredicates,
 	getCountKey,
 	getRelationCountSelection,
-	hasRelationWrites,
 	hydrateRelations,
 	prepareRelationalRead,
 	prepareRelationWrite,
@@ -145,6 +144,63 @@ const rememberCompiledUpdate = <T extends Record<string, unknown>>(
 const hasUpdateValues = (set: Record<string, unknown>) => {
 	for (const key in set) if (set[key] !== undefined) return true;
 	return false;
+};
+
+const unknownFieldError = (
+	runtime: TableRuntime,
+	operation: string,
+	field: string,
+	index?: number,
+) =>
+	new BetterDrizzleError({
+		code: BetterDrizzleErrorCode.InvalidArgs,
+		details: index === undefined ? { field } : { field, index },
+		message: `Unknown field "${field}" in ${operation} data for table "${runtime.dbName}".`,
+		operation,
+		table: runtime.dbName,
+	});
+
+/**
+ * Whether `data` writes a relation. Throws on a defined key that is neither a
+ * column nor a relation: Drizzle drops it on insert and leaves an empty `SET`
+ * on update.
+ */
+const hasRelationData = (
+	runtime: TableRuntime,
+	data: unknown,
+	operation: string,
+) => {
+	if (!isSimpleRecord(data)) return false;
+	let relational = false;
+	for (const key in data) {
+		if (runtime.columns[key] !== undefined || data[key] === undefined)
+			continue;
+		if (!runtime.relationNames.has(key))
+			throw unknownFieldError(runtime, operation, key);
+		relational = true;
+	}
+	return relational;
+};
+
+/** Throws on a defined key that is not a column; bulk writes take no relations. */
+const assertColumnData = (
+	runtime: TableRuntime,
+	data: Record<string, unknown>,
+	operation: string,
+	index?: number,
+) => {
+	for (const key in data)
+		if (runtime.columns[key] === undefined && data[key] !== undefined)
+			throw unknownFieldError(runtime, operation, key, index);
+};
+
+const assertColumnRows = (
+	runtime: TableRuntime,
+	rows: readonly Record<string, unknown>[],
+	operation: string,
+) => {
+	for (let index = 0; index < rows.length; index += 1)
+		assertColumnData(runtime, rows[index]!, operation, index);
 };
 
 export const getCompiledUpdateSet = (input: unknown) =>
@@ -2742,7 +2798,7 @@ export const createRecord = async <Schema extends AnySchema, Meta>(
 					runtime,
 					args.data as Record<string, unknown>,
 				);
-	const relational = hasRelationWrites(runtime, data);
+	const relational = hasRelationData(runtime, data, 'create');
 	const prepared = relational
 		? await prepareRelationWrite(context, runtime, data, true)
 		: undefined;
@@ -2847,9 +2903,16 @@ export const createManyRecords = async <Schema extends AnySchema, Meta>(
 	context: RuntimeContext<Schema, Meta>,
 	tableName: BetterTableKey<Schema>,
 	args: CreateManyArgs<Schema, BetterTableKey<Schema>, Meta>,
+	validated = false,
 ): Promise<BatchResult<Record<string, unknown>>> => {
 	if (!args.data.length) return { count: 0 };
 	const runtime = getTableRuntime(context, tableName as string);
+	if (!validated)
+		assertColumnRows(
+			runtime,
+			args.data as readonly Record<string, unknown>[],
+			'createMany',
+		);
 	if (context.scopes !== undefined) {
 		const data = stampRows(
 			context,
@@ -2870,7 +2933,7 @@ export const createManyRecords = async <Schema extends AnySchema, Meta>(
 		);
 	if (batchSize && args.data.length > batchSize)
 		return runBatches(args, batchSize, (chunk) =>
-			createManyRecords(context, tableName, chunk),
+			createManyRecords(context, tableName, chunk, true),
 		);
 
 	if (hasProjection(args)) validateProjection(context, runtime, args);
@@ -3033,6 +3096,11 @@ export const upsertManyRecords = async <Schema extends AnySchema, Meta>(
 		return { count: 0 };
 	}
 
+	assertColumnRows(
+		getTableRuntime(context, tableName as string),
+		args.data as readonly Record<string, unknown>[],
+		'upsertMany',
+	);
 	let writeArgs = args;
 	if (context.scopes !== undefined) {
 		const data = stampRows(
@@ -3110,7 +3178,7 @@ export const updateRecord = async <Schema extends AnySchema, Meta>(
 			? baseContext
 			: writeContext(baseContext, runtime);
 	if (hasProjection(args)) validateProjection(context, runtime, args);
-	if (hasRelationWrites(runtime, args.data)) {
+	if (hasRelationData(runtime, args.data, 'update')) {
 		const scalar = splitRelationData(
 			runtime,
 			args.data as Record<string, unknown>,
@@ -3370,6 +3438,11 @@ export const updateManyRecords = async <Schema extends AnySchema, Meta>(
 		args.select as Record<string, unknown> | undefined,
 		'updateMany',
 	);
+	assertColumnData(
+		runtime,
+		args.data as Record<string, unknown>,
+		'updateMany',
+	);
 	const set = compileUpdateMutations(
 		runtime,
 		context.dialect,
@@ -3613,10 +3686,8 @@ export const upsertRecord = async <Schema extends AnySchema, Meta>(
 			args.update as Record<string, unknown>,
 		);
 	}
-	if (
-		hasRelationWrites(runtime, createData) ||
-		hasRelationWrites(runtime, args.update)
-	) {
+	const relationalCreate = hasRelationData(runtime, createData, 'upsert');
+	if (hasRelationData(runtime, args.update, 'upsert') || relationalCreate) {
 		assertUpsertWhere(context, runtime, tableName, args.where);
 		const matches = await findManyRecords(context, tableName, {
 			take: 2,
