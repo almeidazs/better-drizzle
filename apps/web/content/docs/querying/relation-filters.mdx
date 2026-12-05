@@ -35,6 +35,8 @@ const activeAuthorPosts = await db
 	.where(eq(users.active, true));
 ```
 
+`author: null` is short for `author: { is: null }` and matches rows without a related record. At runtime, a related filter without `is` or `isNot` (`author: { active: true }`) also reads as `is`, like Prisma; the TypeScript types only accept the explicit form.
+
 ## To-many relations: `some` / `every` / `none`
 
 For a "has many" relation, choose the quantifier:
