@@ -53,6 +53,7 @@ import {
 	compileOrderBy,
 	compileWhereInput,
 	countRows,
+	CURSOR_TIEBREAKER,
 	cursorParam,
 	getPgArrayDimensions,
 	getPgArrayElementColumn,
@@ -61,14 +62,16 @@ import {
 	relationCursorError,
 } from '../query';
 import { getPrimaryKeyWhere, getTableRuntime, isSimpleRecord } from './context';
+import { warnOnce } from './driver';
 import {
 	applyRelationWrites,
+	buildLinkPredicates,
 	getCountKey,
 	getRelationCountSelection,
-	hasRelationWrites,
 	hydrateRelations,
 	prepareRelationalRead,
 	prepareRelationWrite,
+	rowKey,
 	splitRelationData,
 	validateProjection,
 } from './relations';
@@ -141,6 +144,63 @@ const rememberCompiledUpdate = <T extends Record<string, unknown>>(
 const hasUpdateValues = (set: Record<string, unknown>) => {
 	for (const key in set) if (set[key] !== undefined) return true;
 	return false;
+};
+
+const unknownFieldError = (
+	runtime: TableRuntime,
+	operation: string,
+	field: string,
+	index?: number,
+) =>
+	new BetterDrizzleError({
+		code: BetterDrizzleErrorCode.InvalidArgs,
+		details: index === undefined ? { field } : { field, index },
+		message: `Unknown field "${field}" in ${operation} data for table "${runtime.dbName}".`,
+		operation,
+		table: runtime.dbName,
+	});
+
+/**
+ * Whether `data` writes a relation. Throws on a defined key that is neither a
+ * column nor a relation: Drizzle drops it on insert and leaves an empty `SET`
+ * on update.
+ */
+const hasRelationData = (
+	runtime: TableRuntime,
+	data: unknown,
+	operation: string,
+) => {
+	if (!isSimpleRecord(data)) return false;
+	let relational = false;
+	for (const key in data) {
+		if (runtime.columns[key] !== undefined || data[key] === undefined)
+			continue;
+		if (!runtime.relationNames.has(key))
+			throw unknownFieldError(runtime, operation, key);
+		relational = true;
+	}
+	return relational;
+};
+
+/** Throws on a defined key that is not a column; bulk writes take no relations. */
+const assertColumnData = (
+	runtime: TableRuntime,
+	data: Record<string, unknown>,
+	operation: string,
+	index?: number,
+) => {
+	for (const key in data)
+		if (runtime.columns[key] === undefined && data[key] !== undefined)
+			throw unknownFieldError(runtime, operation, key, index);
+};
+
+const assertColumnRows = (
+	runtime: TableRuntime,
+	rows: readonly Record<string, unknown>[],
+	operation: string,
+) => {
+	for (let index = 0; index < rows.length; index += 1)
+		assertColumnData(runtime, rows[index]!, operation, index);
 };
 
 export const getCompiledUpdateSet = (input: unknown) =>
@@ -890,6 +950,71 @@ const runBatches = async <Args extends { data: readonly unknown[] }>(
 	return { count, data };
 };
 
+// Cloudflare D1 accepts 100 bind parameters per statement, so a multi-row
+// write is split into the largest chunks that fit. `reserved` counts the
+// parameters of the rest of the statement (the upsert `SET` clause).
+const fitD1Batch = <Schema extends AnySchema, Meta>(
+	context: RuntimeContext<Schema, Meta>,
+	runtime: TableRuntime,
+	rows: readonly Record<string, unknown>[],
+	batchSize: number | undefined,
+	reserved: number,
+	operation: 'createMany' | 'upsertMany',
+) => {
+	let perRow = 1;
+	for (const row of rows) {
+		let params = 0;
+		for (const field in runtime.columns) {
+			const column = runtime.columns[field] as AnyColumn;
+			// Drizzle fills an omitted value from the default, `$default` or
+			// `$onUpdate`, and each of those binds a parameter.
+			if (
+				row[field] !== undefined ||
+				column.default !== undefined ||
+				column.defaultFn ||
+				column.onUpdateFn
+			)
+				params += 1;
+		}
+		if (params > perRow) perRow = params;
+	}
+	const limit = context.driver.maxParams;
+	const fit = Math.floor((limit - reserved) / perRow);
+	if (fit < 1)
+		throw new BetterDrizzleError({
+			code: BetterDrizzleErrorCode.InvalidArgs,
+			details: { limit, parametersPerRow: perRow + reserved },
+			message: `One row needs ${perRow + reserved} bind parameters, but Cloudflare D1 accepts ${limit} per statement.`,
+			operation,
+			table: runtime.dbName,
+		});
+	if (rows.length <= fit || (batchSize !== undefined && batchSize <= fit))
+		return batchSize;
+
+	warnOnce(
+		'd1-split',
+		`${operation} on Cloudflare D1 is split into statements of at most ${limit} bind parameters, so it is not atomic. Pass a smaller batchSize to choose the chunk size.`,
+	);
+
+	return fit;
+};
+
+const countSqlParams = <Schema extends AnySchema, Meta>(
+	context: RuntimeContext<Schema, Meta>,
+	value: unknown,
+) =>
+	isSQLWrapper(value)
+		? (
+				context.db as unknown as {
+					dialect: {
+						sqlToQuery(query: SQL): { params: unknown[] };
+					};
+				}
+			).dialect.sqlToQuery(value.getSQL()).params.length
+		: value === undefined
+			? 0
+			: 1;
+
 const getTargetColumns = <Schema extends AnySchema, Meta>(
 	context: RuntimeContext<Schema, Meta>,
 	runtime: TableRuntime,
@@ -1291,6 +1416,10 @@ const getAffectedCount = (result: unknown) => {
 		if (typeof count === 'number' && Number.isFinite(count)) return count;
 	}
 
+	// Cloudflare D1 reports the count as `meta.changes`.
+	const changes = (value as { meta?: { changes?: unknown } }).meta?.changes;
+	if (typeof changes === 'number' && Number.isFinite(changes)) return changes;
+
 	const rowsAffected = (value as Record<string, unknown>).rowsAffected;
 	if (typeof rowsAffected === 'number' && Number.isFinite(rowsAffected))
 		return rowsAffected;
@@ -1401,22 +1530,22 @@ const insertsWhere = (
 	return true;
 };
 
-// The key whose conflict hits the row `where` finds: the primary key when
-// `where` sets it to the `create` values, else a unique key that `where`
-// alone pins to the `create` values.
+// The key whose conflict hits the row `where` finds: the primary key or a
+// unique key that `where` alone pins to the `create` values. Any other
+// condition in `where` takes the read-then-write path.
 const getConflictFields = (
 	runtime: TableRuntime,
 	where: unknown,
 	create: Record<string, unknown>,
 ): readonly string[] | undefined => {
 	if (!isSimpleRecord(where)) return;
-	const primaryKey = runtime.primaryKeyFields;
-	if (primaryKey.length && insertsWhere(primaryKey, where, create))
-		return primaryKey;
-
 	let size = 0;
 	let first = '';
 	for (const key in where) if (size++ === 0) first = key;
+	if (size === 0) return;
+	const primaryKey = runtime.primaryKeyFields;
+	if (primaryKey.length === size && insertsWhere(primaryKey, where, create))
+		return primaryKey;
 	if (size === 1 && runtime.columns[first]?.isUnique) {
 		const value = where[first];
 		if (value != null && value === create[first]) return [first];
@@ -1812,7 +1941,12 @@ const buildReadState = <Schema extends AnySchema, Meta>(
 		limit:
 			typeof args?.take === 'number' ? Math.abs(args.take) : args?.take,
 		offset: args?.skip,
-		orderBy: compileOrderBy(whereContext, args?.orderBy),
+		orderBy: compileOrderBy(
+			whereContext,
+			args?.orderBy,
+			args?.cursor,
+			args?.take,
+		),
 		runtime,
 		select: getDirectSelection(
 			runtime,
@@ -2167,7 +2301,12 @@ export const buildJoinedOneRelationQuery = <Schema extends AnySchema, Meta>(
 		args?.orderBy,
 		args?.take,
 	);
-	const orderBy = compileOrderBy(whereContext, args?.orderBy);
+	const orderBy = compileOrderBy(
+		whereContext,
+		args?.orderBy,
+		args?.cursor,
+		args?.take,
+	);
 	let query = context.db
 		.select(selection)
 		.from(runtime.table)
@@ -2219,6 +2358,8 @@ export const findManyRecords = async <Schema extends AnySchema, Meta>(
 			tableName,
 			relational.args as QueryArgs<Schema, BetterTableKey<Schema>, Meta>,
 		);
+		if (args?.cursor && typeof args.take === 'number' && args.take < 0)
+			rows.reverse();
 		return hydrateRelations(
 			context,
 			getTableRuntime(context, tableName as string),
@@ -2228,6 +2369,17 @@ export const findManyRecords = async <Schema extends AnySchema, Meta>(
 		);
 	}
 	const query = buildFindManyQuery(context, tableName, args, operation);
+	if (args?.cursor && typeof args.take === 'number' && args.take < 0) {
+		const rows = await (args.lock
+			? executeReadQuery(
+					query as SelectQueryLike,
+					getTableRuntime(context, tableName as string),
+					operation,
+					args.lock,
+				)
+			: query);
+		return rows.reverse();
+	}
 
 	return (
 		args?.lock
@@ -2436,24 +2588,39 @@ export const buildExistsQuery = <Schema extends AnySchema, Meta>(
 };
 
 /**
- * MySQL has no RETURNING: an auto-increment key the insert left out comes
- * from the driver's `insertId`, so the reload reads that row by key instead of
- * matching every inserted value (JSON values never compare equal, and
- * identical rows would be ambiguous).
+ * MySQL reports generated auto-increment values through `insertId`, including
+ * inserts supplying zero unless NO_AUTO_VALUE_ON_ZERO is enabled.
  */
 const withInsertId = (
 	runtime: TableRuntime,
 	data: Record<string, unknown>,
 	result: unknown,
 ) => {
-	const [field] = runtime.primaryKeyFields;
-	if (runtime.primaryKeyFields.length !== 1 || data[field as string] != null)
-		return data;
 	const header = Array.isArray(result) ? result[0] : result;
 	const id = (header as { insertId?: unknown } | null)?.insertId;
-	return (typeof id === 'number' || typeof id === 'bigint') && id > 0
-		? { ...data, [field as string]: id }
-		: data;
+	for (const field of runtime.primaryKeyFields) {
+		const autoIncrement = (
+			runtime.columns[field] as { autoIncrement?: boolean }
+		).autoIncrement;
+		if (
+			autoIncrement &&
+			(((typeof id === 'number' || typeof id === 'bigint') && id > 0) ||
+				(typeof id === 'string' && Number(id) > 0)) &&
+			data[field] !== id
+		)
+			data = { ...data, [field]: id };
+		if (
+			data[field] == null ||
+			(autoIncrement && id == null && Number(data[field]) === 0)
+		)
+			throw new BetterDrizzleError({
+				code: BetterDrizzleErrorCode.OperationError,
+				message: 'MySQL insert did not return a primary key.',
+				operation: 'create',
+				table: runtime.dbName,
+			});
+	}
+	return data;
 };
 
 /**
@@ -2495,7 +2662,7 @@ export const reloadRecord = async <Schema extends AnySchema, Meta>(
 };
 
 /**
- * Reloads multiple records in parallel using their primary key values.
+ * Reloads records in bounded primary-key batches, preserving input order.
  * Filters out any records that could not be found after reload.
  *
  * @typeParam Schema - The Drizzle schema type.
@@ -2512,11 +2679,95 @@ export const reloadRecords = async <Schema extends AnySchema, Meta>(
 	records: Record<string, unknown>[],
 	args?: QueryArgs<Schema, BetterTableKey<Schema>, Meta>,
 ) => {
-	const rows = await Promise.all(
-		records.map((record) => reloadRecord(context, tableName, record, args)),
-	);
+	if (!records.length) return [];
+	const runtime = getTableRuntime(context, tableName as string);
+	const fields = runtime.primaryKeyFields;
+	const countKey = getCountKey(runtime, args?.include);
+	// A relation count can replace the scalar key in the projected result.
+	let batchable =
+		fields.length > 0 && (!countKey || !fields.includes(countKey));
+	for (const record of records)
+		for (const field of fields) {
+			const value = record[field];
+			if (
+				value == null ||
+				(typeof value === 'object' &&
+					!(value instanceof Date) &&
+					!(value instanceof Uint8Array))
+			)
+				batchable = false;
+		}
+	if (!batchable) {
+		const rows = await Promise.all(
+			records.map((record) =>
+				reloadRecord(context, tableName, record, args),
+			),
+		);
+		return rows.filter(
+			(row): row is Record<string, unknown> => row !== null,
+		);
+	}
 
-	return rows.filter((row): row is Record<string, unknown> => row !== null);
+	const select = args?.select as Record<string, unknown> | undefined;
+	let selected = false;
+	for (const field in select)
+		if (select[field] === true || runtime.relationNames.has(field))
+			selected = true;
+	const hidden = selected
+		? fields.filter((field) => select?.[field] !== true)
+		: [];
+	const readArgs = hidden.length
+		? ({ ...args, select: { ...select } } as typeof args)
+		: args;
+	for (const field of hidden)
+		(readArgs!.select as Record<string, unknown>)[field] = true;
+	let maxParams = Math.min(10_000, context.driver.maxParams);
+	if (
+		context.scopes !== undefined ||
+		args?.include ||
+		context.driver.maxParams < 10_000
+	) {
+		const { params } = (
+			buildDirectReadQuery(context, tableName, readArgs) as unknown as {
+				toSQL(): { params: unknown[] };
+			}
+		).toSQL();
+		maxParams = Math.min(
+			maxParams,
+			context.driver.maxParams - params.length,
+		);
+		if (maxParams < fields.length)
+			throw new BetterDrizzleError({
+				code: BetterDrizzleErrorCode.InvalidArgs,
+				message:
+					'Reload filters leave no bind parameters for primary keys.',
+				operation: 'createMany',
+				table: runtime.dbName,
+			});
+	}
+	const byKey = new Map<string, Record<string, unknown>>();
+	for (const where of buildLinkPredicates(
+		runtime,
+		records,
+		runtime.primaryKey,
+		runtime.primaryKey,
+		maxParams,
+	)) {
+		const rows = await findManyRecords(context, tableName, {
+			...readArgs,
+			where,
+		});
+		for (const row of rows)
+			byKey.set(rowKey(runtime, row, runtime.primaryKey)!, row);
+	}
+	const ordered = [];
+	for (const record of records) {
+		const row = byKey.get(rowKey(runtime, record, runtime.primaryKey)!);
+		if (!row) continue;
+		for (const field of hidden) delete row[field];
+		ordered.push(row);
+	}
+	return ordered;
 };
 
 /**
@@ -2539,7 +2790,7 @@ export const createRecord = async <Schema extends AnySchema, Meta>(
 ) => {
 	const runtime = getTableRuntime(context, tableName as string);
 	if (hasProjection(args)) validateProjection(context, runtime, args);
-	const data =
+	let data =
 		context.scopes === undefined
 			? (args.data as Record<string, unknown>)
 			: stampInsert(
@@ -2547,15 +2798,46 @@ export const createRecord = async <Schema extends AnySchema, Meta>(
 					runtime,
 					args.data as Record<string, unknown>,
 				);
-	const relational = hasRelationWrites(runtime, data);
+	const relational = hasRelationData(runtime, data, 'create');
 	const prepared = relational
 		? await prepareRelationWrite(context, runtime, data, true)
 		: undefined;
-	const writeArgs = prepared
-		? ({ ...args, data: prepared.scalar } as typeof args)
-		: data === args.data
-			? args
-			: ({ ...args, data } as typeof args);
+	if (prepared) data = prepared.scalar;
+	if (context.dialect === 'mysql') {
+		let completeKey = runtime.primaryKeyFields.length > 0;
+		for (const field of runtime.primaryKeyFields) {
+			const column = runtime.columns[field]!;
+			let value = data[field];
+			if (value === undefined) {
+				value = column.defaultFn ? column.defaultFn() : column.default;
+				if (value !== undefined && !isSQLWrapper(value)) {
+					if (data === args.data) data = { ...data };
+					data[field] = value;
+				}
+			}
+			if (
+				value == null &&
+				(column as { autoIncrement?: boolean }).autoIncrement
+			)
+				continue;
+			if (
+				value == null ||
+				isSQLWrapper(value) ||
+				value instanceof Placeholder
+			)
+				completeKey = false;
+		}
+		if (!completeKey)
+			throw new BetterDrizzleError({
+				code: BetterDrizzleErrorCode.InvalidArgs,
+				message:
+					'MySQL create requires a complete primary key or an auto-increment key.',
+				operation: 'create',
+				table: runtime.dbName,
+			});
+	}
+	const writeArgs =
+		data === args.data ? args : ({ ...args, data } as typeof args);
 	const { builder, skipDuplicates } = applyInsertOnConflict(
 		context,
 		runtime,
@@ -2590,6 +2872,7 @@ export const createRecord = async <Schema extends AnySchema, Meta>(
 			writeArgs.data as Record<string, unknown>,
 			result,
 		),
+		prepared ? undefined : args,
 	);
 	if (!created) return null;
 	if (prepared)
@@ -2600,9 +2883,7 @@ export const createRecord = async <Schema extends AnySchema, Meta>(
 			prepared.relations,
 			true,
 		);
-	return hasProjection(args) || prepared
-		? reloadRecord(context, tableName, created, args)
-		: created;
+	return prepared ? reloadRecord(context, tableName, created, args) : created;
 };
 
 /**
@@ -2622,8 +2903,16 @@ export const createManyRecords = async <Schema extends AnySchema, Meta>(
 	context: RuntimeContext<Schema, Meta>,
 	tableName: BetterTableKey<Schema>,
 	args: CreateManyArgs<Schema, BetterTableKey<Schema>, Meta>,
+	validated = false,
 ): Promise<BatchResult<Record<string, unknown>>> => {
+	if (!args.data.length) return { count: 0 };
 	const runtime = getTableRuntime(context, tableName as string);
+	if (!validated)
+		assertColumnRows(
+			runtime,
+			args.data as readonly Record<string, unknown>[],
+			'createMany',
+		);
 	if (context.scopes !== undefined) {
 		const data = stampRows(
 			context,
@@ -2632,10 +2921,19 @@ export const createManyRecords = async <Schema extends AnySchema, Meta>(
 		);
 		if (data !== args.data) args = { ...args, data } as typeof args;
 	}
-	const batchSize = getBatchSize(args.batchSize, 'createMany');
+	let batchSize = getBatchSize(args.batchSize, 'createMany');
+	if (context.driver.d1)
+		batchSize = fitD1Batch(
+			context,
+			runtime,
+			args.data as readonly Record<string, unknown>[],
+			batchSize,
+			0,
+			'createMany',
+		);
 	if (batchSize && args.data.length > batchSize)
 		return runBatches(args, batchSize, (chunk) =>
-			createManyRecords(context, tableName, chunk),
+			createManyRecords(context, tableName, chunk, true),
 		);
 
 	if (hasProjection(args)) validateProjection(context, runtime, args);
@@ -2653,7 +2951,21 @@ export const createManyRecords = async <Schema extends AnySchema, Meta>(
 		return { count };
 	}
 
-	const rows = await builder.returning();
+	let selection =
+		hasProjection(args) && runtime.primaryKey.length
+			? (Object.create(null) as Record<string, AnyColumn>)
+			: undefined;
+	if (selection)
+		for (const field of runtime.primaryKeyFields) {
+			const column = runtime.columns[field]!;
+			// Custom decoders can erase the key needed by the reload fallback.
+			if (column.dataType.startsWith('custom')) {
+				selection = undefined;
+				break;
+			}
+			selection[field] = column;
+		}
+	const rows = await builder.returning(selection);
 	if (!rows.length) return { count: 0 };
 	if (!hasProjection(args)) return { count: rows.length, data: rows };
 
@@ -2784,6 +3096,11 @@ export const upsertManyRecords = async <Schema extends AnySchema, Meta>(
 		return { count: 0 };
 	}
 
+	assertColumnRows(
+		getTableRuntime(context, tableName as string),
+		args.data as readonly Record<string, unknown>[],
+		'upsertMany',
+	);
 	let writeArgs = args;
 	if (context.scopes !== undefined) {
 		const data = stampRows(
@@ -2793,7 +3110,42 @@ export const upsertManyRecords = async <Schema extends AnySchema, Meta>(
 		);
 		if (data !== args.data) writeArgs = { ...args, data } as typeof args;
 	}
-	const batchSize = getBatchSize(args.batchSize, 'upsertMany');
+	let batchSize = getBatchSize(args.batchSize, 'upsertMany');
+	if (context.driver.d1) {
+		const runtime = getTableRuntime(context, tableName as string);
+		// The `SET`, `WHERE` and scope parameters repeat in every chunk.
+		let reserved = 0;
+		const set = compileUpdateMutations(
+			runtime,
+			context.dialect,
+			'upsertMany',
+			buildUpsertManySet(
+				context,
+				runtime,
+				args,
+				getTargetColumns(context, runtime, args.target),
+			),
+			context as RuntimeContext<AnySchema, unknown>,
+		);
+		for (const key in set) reserved += countSqlParams(context, set[key]);
+		if (args.where !== undefined)
+			reserved += countSqlParams(
+				context,
+				getPredicate(context, runtime, tableName, args.where),
+			);
+		reserved += countSqlParams(
+			context,
+			scopeConflictWhere(context, runtime),
+		);
+		batchSize = fitD1Batch(
+			context,
+			runtime,
+			writeArgs.data as readonly Record<string, unknown>[],
+			batchSize,
+			reserved,
+			'upsertMany',
+		);
+	}
 	if (!batchSize || args.data.length <= batchSize)
 		return upsertManyChunk(context, tableName, writeArgs, args);
 
@@ -2826,7 +3178,7 @@ export const updateRecord = async <Schema extends AnySchema, Meta>(
 			? baseContext
 			: writeContext(baseContext, runtime);
 	if (hasProjection(args)) validateProjection(context, runtime, args);
-	if (hasRelationWrites(runtime, args.data)) {
+	if (hasRelationData(runtime, args.data, 'update')) {
 		const scalar = splitRelationData(
 			runtime,
 			args.data as Record<string, unknown>,
@@ -2852,13 +3204,14 @@ export const updateRecord = async <Schema extends AnySchema, Meta>(
 				operation: 'update',
 				table: runtime.dbName,
 			});
+		let current = matches[0] as Record<string, unknown>;
 		const prepared = await prepareRelationWrite(
 			context,
 			runtime,
 			args.data as Record<string, unknown>,
 			false,
+			current,
 		);
-		let current = matches[0] as Record<string, unknown>;
 		if (hasUpdateValues(prepared.scalar)) {
 			const primaryWhere = getPrimaryKeyWhere(runtime, current);
 			const predicate = getWritePredicate(
@@ -3085,6 +3438,11 @@ export const updateManyRecords = async <Schema extends AnySchema, Meta>(
 		args.select as Record<string, unknown> | undefined,
 		'updateMany',
 	);
+	assertColumnData(
+		runtime,
+		args.data as Record<string, unknown>,
+		'updateMany',
+	);
 	const set = compileUpdateMutations(
 		runtime,
 		context.dialect,
@@ -3151,6 +3509,53 @@ export const updateEachRecords = async <Schema extends AnySchema, Meta>(
 	if (!predicate) return { count: 0 };
 
 	const set = buildUpdateEachSet(context, runtime, rows.byKey, args);
+	if (context.driver.d1) {
+		// One CASE statement binds a few parameters per row, so a large
+		// update is split into chunks that fit D1's limit.
+		const limit = context.driver.maxParams;
+		const params = (
+			context.db
+				.update(runtime.table)
+				.set(set)
+				.where(predicate) as unknown as {
+				toSQL(): { params: unknown[] };
+			}
+		).toSQL().params.length;
+		if (params > limit) {
+			if (args.data.length === 1)
+				throw new BetterDrizzleError({
+					code: BetterDrizzleErrorCode.InvalidArgs,
+					details: { limit, parametersPerRow: params },
+					message: `One row needs ${params} bind parameters, but Cloudflare D1 accepts ${limit} per statement.`,
+					operation: 'updateEach',
+					table: runtime.dbName,
+				});
+			warnOnce(
+				'd1-split:updateEach',
+				`updateEach on Cloudflare D1 is split into statements of at most ${limit} bind parameters, so it is not atomic.`,
+			);
+			// The average cost per row sizes the chunks; a chunk that still
+			// does not fit is split again.
+			const size = Math.max(
+				1,
+				Math.floor((args.data.length * limit) / params),
+			);
+			let count = 0;
+			let data: Record<string, unknown>[] | undefined;
+			for (let start = 0; start < args.data.length; start += size) {
+				const chunk = await updateEachRecords(baseContext, tableName, {
+					...args,
+					data: args.data.slice(start, start + size),
+				} as typeof args);
+				count += chunk.count;
+				if (chunk.data?.length) {
+					if (!data) data = [];
+					data.push(...chunk.data);
+				}
+			}
+			return { count, data };
+		}
+	}
 	const affectedCount = await countRows(
 		context,
 		tableName,
@@ -3232,11 +3637,29 @@ export const deleteManyRecords = async <Schema extends AnySchema, Meta>(
 	return { count: affectedCount };
 };
 
+// A where that compiles to no condition would match an arbitrary row.
+const assertUpsertWhere = <Schema extends AnySchema, Meta>(
+	context: RuntimeContext<Schema, Meta>,
+	runtime: TableRuntime,
+	tableName: BetterTableKey<Schema>,
+	where: unknown,
+) => {
+	if (!getPredicate(context, runtime, tableName, where))
+		throw new BetterDrizzleError({
+			code: BetterDrizzleErrorCode.InvalidArgs,
+			message: 'Upsert requires a where with at least one condition.',
+			operation: 'upsert',
+			table: runtime.dbName,
+		});
+};
+
 /**
  * Upserts a record: inserts it if it does not exist, or updates it if
  * it does. When the database supports `ON CONFLICT DO UPDATE` and the
- * where-clause targets the primary key, a native conflict-update is used.
- * Otherwise falls back to a read-then-write flow.
+ * where-clause holds only the primary key or a unique key, a native
+ * conflict-update is used.
+ * Otherwise falls back to a read-then-write flow. An empty where throws
+ * `INVALID_ARGS`, since it would match an arbitrary row.
  *
  * @typeParam Schema - The Drizzle schema type.
  * @typeParam Meta   - Custom metadata type.
@@ -3263,10 +3686,9 @@ export const upsertRecord = async <Schema extends AnySchema, Meta>(
 			args.update as Record<string, unknown>,
 		);
 	}
-	if (
-		hasRelationWrites(runtime, createData) ||
-		hasRelationWrites(runtime, args.update)
-	) {
+	const relationalCreate = hasRelationData(runtime, createData, 'upsert');
+	if (hasRelationData(runtime, args.update, 'upsert') || relationalCreate) {
+		assertUpsertWhere(context, runtime, tableName, args.where);
 		const matches = await findManyRecords(context, tableName, {
 			take: 2,
 			where: args.where,
@@ -3375,6 +3797,7 @@ export const upsertRecord = async <Schema extends AnySchema, Meta>(
 		);
 	}
 
+	assertUpsertWhere(context, runtime, tableName, args.where);
 	const existing = await findFirstRecord(context, tableName, {
 		where: args.where,
 	});
@@ -3456,10 +3879,13 @@ export const getCursorFields = <Schema extends AnySchema, Meta>(
 
 	if (entries)
 		for (const entry of entries)
-			for (const key in entry as Record<string, unknown>)
+			for (const key in entry as Record<string, unknown>) {
+				if ((entry as Record<string, unknown>)[key] === undefined)
+					continue;
 				if (runtime.columns[key]) fields.push(key);
 				else if (runtime.relations[key])
 					throw relationCursorError(runtime, key);
+			}
 	if (fields.length) return fields;
 
 	const cursorToken = (
@@ -3740,21 +4166,54 @@ export const getCursorExplainProbes = <Schema extends AnySchema, Meta>(
 };
 
 /**
- * Without an `orderBy`, cursor pages are ordered by the primary key ascending
- * so the first page and every `after`/`before` page walk the same order.
+ * Complete the effective cursor order with primary-key tiebreakers. Keep
+ * inferred token order for callers that omit `orderBy` on subsequent pages.
  */
 export const withDefaultCursorOrder = <Schema extends AnySchema, Meta>(
 	context: RuntimeContext<Schema, Meta>,
 	tableName: BetterTableKey<Schema>,
 	args: CursorArgs<Schema, BetterTableKey<Schema>, Meta>,
 ) => {
-	if (args.orderBy || args.after || args.before) return args;
-	const field = getTableRuntime(context, tableName as string)
-		.primaryKeyFields[0];
-	if (!field) return args;
+	const runtime = getTableRuntime(context, tableName as string);
+	const fields: string[] = [];
+	let entries: Record<string, unknown>[] = args.orderBy
+		? Array.isArray(args.orderBy)
+			? (args.orderBy as Record<string, unknown>[])
+			: [args.orderBy as Record<string, unknown>]
+		: [];
+	for (const entry of entries)
+		for (const key in entry as Record<string, unknown>)
+			if (
+				entry[key] !== undefined &&
+				(runtime.columns[key] || runtime.relations[key])
+			)
+				fields.push(key);
+	const explicitOrder = fields.length > 0;
+	if (!fields.length) {
+		const token = args.after ?? args.before;
+		entries = [];
+		if (
+			token &&
+			typeof token === 'object' &&
+			!(token instanceof Placeholder)
+		)
+			for (const key in token)
+				if (runtime.columns[key]) {
+					fields.push(key);
+					entries.push({ [key]: 'asc' });
+				}
+	}
+	let orderBy = entries;
+	for (const field of runtime.primaryKeyFields) {
+		if (fields.includes(field)) continue;
+		if (orderBy === entries) orderBy = entries.slice();
+		orderBy.push({ [field]: 'asc', [CURSOR_TIEBREAKER]: true });
+	}
+	if (orderBy === entries && explicitOrder) return args;
+	if (!orderBy.length) return args;
 	return {
 		...args,
-		orderBy: { [field]: 'asc' },
+		orderBy,
 	} as CursorArgs<Schema, BetterTableKey<Schema>, Meta>;
 };
 
@@ -3786,13 +4245,26 @@ export const buildCursorPage = <Schema extends AnySchema, Meta>(
 		BetterTableKey<Schema>,
 		Meta
 	>;
+	const fields = getCursorFields(context, tableName, args);
+	const selection = queryArgs.select as Record<string, unknown> | undefined;
+	const hiddenFields: string[] = [];
+	if (selection) {
+		for (const field of fields)
+			if (selection[field] !== true) hiddenFields.push(field);
+		if (hiddenFields.length) {
+			const select = { ...selection };
+			for (const field of hiddenFields) select[field] = true;
+			queryArgs.select = select as typeof queryArgs.select;
+		}
+	}
 
 	return {
 		args,
 		direction: built.direction,
 		// Derived before any SQL runs, so a relation sort fails on first pages too.
-		fields: getCursorFields(context, tableName, args),
+		fields,
 		fastQuery: buildFastCursorQuery(context, tableName, args, queryArgs),
+		hiddenFields,
 		queryArgs,
 	};
 };
@@ -3816,6 +4288,7 @@ export const finishCursorPage = async <Schema extends AnySchema, Meta>(
 	hasPage: CursorPageProbe = hasCursorPage,
 	values?: Record<string, unknown>,
 	cursorFields = getCursorFields(context, tableName, args),
+	hiddenFields: readonly string[] = [],
 ) => {
 	const runtime = getTableRuntime(context, tableName as string);
 	const hasOpposite =
@@ -3884,6 +4357,9 @@ export const finishCursorPage = async <Schema extends AnySchema, Meta>(
 					)))
 				: false
 			: hasOverflow;
+	if (hiddenFields.length)
+		for (const row of data)
+			for (const field of hiddenFields) delete row[field];
 
 	return {
 		data,
@@ -3924,5 +4400,6 @@ export const cursorRecords = async <Schema extends AnySchema, Meta>(
 		undefined,
 		undefined,
 		page.fields,
+		page.hiddenFields,
 	);
 };

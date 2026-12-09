@@ -66,6 +66,22 @@ const client = better(drizzle({ client: pool, relations }));
 
 Also check that `select` and `include` are not used at the same level: that throws `select and include cannot be used at the same query level.` See [relations](/docs/querying/relations).
 
+### A filter rejects a field or operator
+
+**Message:** `Unknown field "nmae" in where for table "users".`, `Unknown filter operator "search" for field "name".`, or `Invalid value for filter operator "in" on field "name".` (code `INVALID_ARGS`, with `details.field` and, for operators, `details.operator`).
+
+**Why:** a `where` key is neither a column nor a relation of the table, a filter object uses an operator better-drizzle does not support, or an operand has the wrong type (`in` takes an array, `contains` / `startsWith` / `endsWith` a string, `mode` `'default'` or `'insensitive'`). Ignoring it would widen the read to every row. A to-many relation filter takes `some`, `every`, or `none`, and a to-one filter takes `is`, `isNot`, a where object, or `null`.
+
+**Fix:** use the column's property name from the Drizzle table and a supported operator (see [filters](/docs/querying/filters)). For anything else, pass a Drizzle `sql` fragment as `where`.
+
+### A write rejects a field
+
+**Message:** `Unknown field "nmae" in create data for table "users".` (code `INVALID_ARGS`, with the key in `details.field` and, for `createMany` and `upsertMany`, the row in `details.index`).
+
+**Why:** a `data`, `create`, or `update` key is neither a column nor a relation of the table, usually a typo or a field from another table. `createMany`, `updateMany`, and `upsertMany` take columns only, so a relation key throws there too. Keys whose value is `undefined` are skipped.
+
+**Fix:** use the column's property name from the Drizzle table, not the database column name, and drop fields the table does not have.
+
 ### A relation cannot be loaded
 
 **Message:** `Relation "x" on "t" cannot be loaded: ...` or `... cannot be filtered: ...` (code `OPERATION_ERROR`, with the relation name in `details.relation`).
@@ -239,6 +255,8 @@ await client.$raw`select * from users where id = ${id}`;
 **Why:** a `where` used the `{ json: { ... } }` path filter wrapper on SQLite or MySQL. The dotted shorthand (`{ metadata: { 'a.b': ... } }`) only applies to PostgreSQL `jsonb` columns; on other JSON columns dotted keys are compared as part of a whole-document equality, so they match nothing instead of throwing. **Fix:** use PostgreSQL for JSONB path filters, or write the condition with Drizzle `sql` for your dialect. See [JSONB](/docs/querying/jsonb).
 
 On PostgreSQL, path filters also require a `jsonb` column. On a `json` column they throw `JSON path filters require a jsonb column; json columns only support whole-document filters.`
+
+Prisma JSON filter operators (`array_contains`, `array_starts_with`, `array_ends_with`, `string_contains`, `string_starts_with`, `string_ends_with`) also throw `JSONB_QUERY_UNSUPPORTED` instead of comparing the filter object as a JSON document. Pass a Drizzle `sql` fragment in `where`, or `{ equals: ... }` for whole-document equality.
 
 ### `ARRAY_QUERY_UNSUPPORTED`
 

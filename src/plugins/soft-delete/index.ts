@@ -3,10 +3,14 @@ import type {
 	BetterDrizzleModelDelegate,
 	BetterTableKey,
 	UpdateArgs,
-	WhereArg,
 } from 'better-drizzle';
-import { definePlugin } from 'better-drizzle';
+import {
+	BetterDrizzleError,
+	BetterDrizzleErrorCode,
+	definePlugin,
+} from 'better-drizzle';
 
+import { deferPluginOperation } from '../../shared/client/plugin-override';
 import {
 	DEFAULT_COLUMN,
 	DEFAULT_DELETED_BY_COLUMN,
@@ -19,6 +23,8 @@ import {
 	type SoftDeleteVisibility,
 } from './types';
 import { version } from './version';
+
+const restoreOperation = Symbol('soft-delete/restore');
 
 const isRecord = (value: unknown): value is MutableRecord =>
 	typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -40,29 +46,33 @@ const createRestoreExtension = <
 >(
 	client: BetterDrizzleModelDelegate<Schema, Name, Meta>,
 	column: string,
+	primaryKey: readonly string[],
 	deletedByColumn?: string,
 ): RestoreModelExtension => {
-	const data = {
-		[column]: null,
-	} as MutableRecord;
-
-	if (deletedByColumn) data[deletedByColumn] = null;
+	const restore: RestoreModelExtension['restore'] = (args) => {
+		const data: MutableRecord = { [column]: null };
+		if (deletedByColumn) data[deletedByColumn] = null;
+		return client.update({
+			...args,
+			data,
+			deleted: 'with',
+			[restoreOperation]: true,
+		} as UpdateArgs<Schema, Name, Meta> as never);
+	};
 
 	return {
-		restore(args) {
-			return client.$withoutPlugins({ keepScopes: true }).update({
-				...args,
-				data,
-				deleted: 'with',
-			} as UpdateArgs<Schema, Name, Meta> as never);
-		},
+		restore,
 		restoreById(id, args) {
-			return client.$withoutPlugins({ keepScopes: true }).update({
+			if (primaryKey.length !== 1)
+				throw new BetterDrizzleError({
+					code: BetterDrizzleErrorCode.InvalidArgs,
+					message:
+						'restoreById requires a single-column primary key. Use restore({ where }) instead.',
+				});
+			return restore({
 				...args,
-				data,
-				deleted: 'with',
-				where: { id } as unknown as WhereArg<Schema, Name>,
-			} as UpdateArgs<Schema, Name, Meta> as never);
+				where: { [primaryKey[0]!]: id },
+			});
 		},
 	};
 };
@@ -91,6 +101,50 @@ export const softDelete = (options: SoftDeleteOptions = {}) => {
 		options.defaults?.visibility ?? DEFAULT_VISIBILITY;
 	const live = { [column]: null };
 	const deletedOnly = { [column]: { not: null } };
+	const withoutOwnedColumns = <T>(data: T, hasDeletedBy: boolean): T => {
+		if (
+			!isRecord(data) ||
+			(!(column in data) && !(hasDeletedBy && deletedByColumn in data))
+		)
+			return data;
+		const copy = { ...data };
+		delete (copy as Record<string, unknown>)[column];
+		if (hasDeletedBy)
+			delete (copy as Record<string, unknown>)[deletedByColumn];
+		return copy;
+	};
+	const protectUpdate = (
+		args: { target?: unknown; update?: unknown },
+		columns: Record<string, unknown>,
+		hasDeletedBy: boolean,
+	) => {
+		const update = args.update;
+		if (update === 'all') {
+			const target = Array.isArray(args.target)
+				? args.target
+				: [args.target];
+			args.update = Object.keys(columns).filter(
+				(key) =>
+					key !== column &&
+					!target.includes(key) &&
+					(!hasDeletedBy || key !== deletedByColumn),
+			);
+		} else if (Array.isArray(update)) {
+			if (
+				update.includes(column) ||
+				(hasDeletedBy && update.includes(deletedByColumn))
+			)
+				args.update = update.filter(
+					(key) =>
+						key !== column &&
+						(!hasDeletedBy || key !== deletedByColumn),
+				);
+		} else if (typeof update === 'function')
+			args.update = (context: unknown) =>
+				withoutOwnedColumns(update(context), hasDeletedBy);
+		else if (isRecord(update))
+			args.update = withoutOwnedColumns(update, hasDeletedBy);
+	};
 
 	return definePlugin<
 		SoftDeleteOptions,
@@ -133,64 +187,119 @@ export const softDelete = (options: SoftDeleteOptions = {}) => {
 			updateMany: visibilityArgs,
 		},
 		hooks: {
-			beforeDelete(context) {
-				if (
-					!context.model.hasColumn(column) ||
-					!hasCondition(context.where)
-				)
-					return;
-
-				// `root()` only sees the args, so a default hard mode is made explicit.
-				if ((context.args.mode ?? defaultMode) === 'hard') {
-					context.args.mode = 'hard';
-					return;
+			beforeCreate(context) {
+				if (!context.model.hasColumn(column)) return context.data;
+				const hasDeletedBy = context.model.hasColumn(deletedByColumn);
+				if (context.kind === 'upsertMany')
+					protectUpdate(
+						context.args as { update?: unknown },
+						context.model.columns,
+						hasDeletedBy,
+					);
+				if (Array.isArray(context.data)) {
+					let rows = context.data;
+					for (let index = 0; index < context.data.length; index++) {
+						const row = context.data[index];
+						const clean = withoutOwnedColumns(row, hasDeletedBy);
+						if (clean !== row) {
+							if (rows === context.data)
+								rows = context.data.slice();
+							rows[index] = clean;
+						}
+					}
+					return rows;
 				}
+				if (context.kind === 'upsert' && isRecord(context.data)) {
+					const create = withoutOwnedColumns(
+						context.data.create,
+						hasDeletedBy,
+					);
+					const update = withoutOwnedColumns(
+						context.data.update,
+						hasDeletedBy,
+					);
+					return create === context.data.create &&
+						update === context.data.update
+						? context.data
+						: { ...context.data, create, update };
+				}
+				return withoutOwnedColumns(context.data, hasDeletedBy);
+			},
+			beforeUpdate(context) {
+				if (!context.model.hasColumn(column)) return context.data;
+				// Only restore helpers may clear the plugin-owned columns.
+				if (restoreOperation in context.args) return context.data;
+				const hasDeletedBy = context.model.hasColumn(deletedByColumn);
+				if (context.kind === 'updateEach') {
+					protectUpdate(
+						context.args as { update?: unknown },
+						context.model.columns,
+						hasDeletedBy,
+					);
+					return context.data;
+				}
+				return withoutOwnedColumns(context.data, hasDeletedBy);
+			},
+			beforeDelete(context) {
+				if (!context.model.hasColumn(column)) return;
 
-				const timestamp = context.model.columns[
-					column
-				]?.dataType.startsWith('string')
-					? new Date().toISOString()
-					: new Date();
-				const data = {
-					[column]: timestamp,
-				} as UpdateArgs<
-					typeof context.schema,
-					typeof context.table,
-					typeof context.meta
-				>['data'];
+				// `root()` must see the effective mode, including a hard default.
+				if (context.args.mode === undefined && defaultMode === 'hard')
+					context.args.mode = 'hard';
+				return deferPluginOperation((next) => {
+					// Transforms and later before hooks can change the final args.
+					const args = context.args as Record<string, unknown> &
+						DeleteArgs;
+					if (
+						(args.mode ?? defaultMode) === 'hard' ||
+						!hasCondition(args.where)
+					)
+						return next();
 
-				if (
-					isRecord(data) &&
-					context.args.deletedBy !== undefined &&
-					context.model.hasColumn(deletedByColumn)
-				)
-					data[deletedByColumn] = context.args.deletedBy;
+					const timestamp = context.model.columns[
+						column
+					]?.dataType.startsWith('string')
+						? new Date().toISOString()
+						: new Date();
+					const data = {
+						[column]: timestamp,
+					} as UpdateArgs<
+						typeof context.schema,
+						typeof context.table,
+						typeof context.meta
+					>['data'];
 
-				// The visibility filter comes from the scope `root()` through
-				// `deleted`: a soft delete never re-stamps an already deleted row.
-				// `keepScopes` keeps other scopes (a tenant) on the update.
-				const target = context.client.$withoutPlugins({
-					keepScopes: true,
-				});
-				const deleted = context.args.deleted ?? 'without';
+					if (
+						isRecord(data) &&
+						args.deletedBy !== undefined &&
+						context.model.hasColumn(deletedByColumn)
+					)
+						data[deletedByColumn] = args.deletedBy;
 
-				if (context.kind === 'deleteMany')
-					return target.updateMany({
+					// Keep tenant and visibility scopes on the underlying update.
+					const target = context.client.$withoutPlugins({
+						keepScopes: true,
+					});
+					const deleted = args.deleted ?? 'without';
+
+					if (context.kind === 'deleteMany')
+						return target.updateMany({
+							data,
+							deleted,
+							meta: context.meta,
+							select: args.select,
+							where: args.where,
+						} as never);
+
+					return target.update({
 						data,
 						deleted,
+						include: args.include,
 						meta: context.meta,
-						select: context.select,
-						where: context.where,
+						select: args.select,
+						where: args.where,
 					} as never);
-
-				return target.update({
-					data,
-					deleted,
-					include: context.include,
-					meta: context.meta,
-					select: context.select,
-					where: context.where,
-				} as never);
+				});
 			},
 		},
 		extendModel({ client, model }) {
@@ -199,6 +308,7 @@ export const softDelete = (options: SoftDeleteOptions = {}) => {
 			return createRestoreExtension(
 				client,
 				column,
+				model.primaryKey,
 				model.hasColumn(deletedByColumn) ? deletedByColumn : undefined,
 			);
 		},

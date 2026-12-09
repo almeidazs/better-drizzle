@@ -48,6 +48,20 @@ describe('findMany', () => {
 		expect(result.every((u) => u.active)).toBe(true);
 	});
 
+	test('findMany orders by the cursor field when orderBy is missing', async () => {
+		const forward = await ctx.better.users.findMany({
+			cursor: { id: 1 },
+			take: 2,
+		});
+		expect(forward.map((u) => u.id)).toEqual([2, 3]);
+
+		const backward = await ctx.better.users.findMany({
+			cursor: { id: 5 },
+			take: -2,
+		});
+		expect(backward.map((u) => u.id)).toEqual([3, 4]);
+	});
+
 	test('findMany with orderBy ascending', async () => {
 		const result = await ctx.better.users.findMany({
 			orderBy: [{ age: 'asc' }],
@@ -66,6 +80,39 @@ describe('findMany', () => {
 		expect(result.length).toBe(5);
 		for (let i = 1; i < result.length; i++)
 			expect(result[i]?.age).toBeLessThanOrEqual(result[i - 1]?.age ?? 0);
+	});
+
+	test('findMany skips orderBy keys set to undefined', async () => {
+		const result = await ctx.better.users.findMany({
+			orderBy: [{ name: undefined }, { age: 'desc' }],
+		});
+		expect(result.map((u) => u.id)).toEqual([3, 2, 4, 1, 5]);
+	});
+
+	test('findMany keeps the default order when every orderBy key is undefined', async () => {
+		const result = await ctx.better.users.findMany({
+			orderBy: { age: undefined },
+		});
+		expect(result.map((u) => u.id)).toEqual(
+			(await ctx.better.users.findMany()).map((u) => u.id),
+		);
+	});
+
+	test('findMany cursors skip orderBy keys set to undefined', async () => {
+		const orderBy = [{ name: undefined }, { age: 'desc' as const }];
+		const forward = await ctx.better.users.findMany({
+			cursor: { age: 30 },
+			take: 2,
+			orderBy,
+		});
+		expect(forward.map((u) => u.id)).toEqual([4, 1]);
+
+		const backward = await ctx.better.users.findMany({
+			cursor: { age: 25 },
+			take: -2,
+			orderBy,
+		});
+		expect(backward.map((u) => u.id)).toEqual([2, 4]);
 	});
 
 	test('findMany with take limit', async () => {

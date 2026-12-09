@@ -75,6 +75,77 @@ const isScalarFilter = (value: unknown): value is Record<string, unknown> => {
 	);
 };
 
+// A switch beats a Set lookup here: this runs for every key of every filter.
+const isScalarOperator = (key: string) => {
+	switch (key) {
+		case 'contains':
+		case 'endsWith':
+		case 'equals':
+		case 'gt':
+		case 'gte':
+		case 'in':
+		case 'lt':
+		case 'lte':
+		case 'mode':
+		case 'not':
+		case 'notIn':
+		case 'startsWith':
+			return true;
+		default:
+			return false;
+	}
+};
+
+const TO_ONE_FILTER_KEYS = new Set(['is', 'isNot']);
+const TO_MANY_FILTER_KEYS = new Set(['every', 'none', 'some']);
+const NO_RELATED_ROW: Readonly<Record<string, unknown>> = Object.freeze({
+	is: null,
+});
+
+/** An object literal (`{ ... }`), not a Date, SQL, param, column, or array. */
+const isLiteralObject = (value: unknown): value is Record<string, unknown> => {
+	if (typeof value !== 'object' || value === null) return false;
+	const prototype = Object.getPrototypeOf(value);
+	return prototype === Object.prototype || prototype === null;
+};
+
+/** JSON, geometric, and custom columns compare whole objects; others never equal one. */
+const acceptsObjectValue = (column: AnyColumn) => {
+	const dataType = (column as { dataType?: string }).dataType;
+	return (
+		dataType !== undefined &&
+		(dataType.startsWith('custom') ||
+			(dataType.startsWith('object') &&
+				dataType !== 'object date' &&
+				dataType !== 'object buffer'))
+	);
+};
+
+const invalidWhereError = (
+	message: string,
+	details: Record<string, unknown>,
+	table?: string,
+) =>
+	new BetterDrizzleError({
+		code: BetterDrizzleErrorCode.InvalidArgs,
+		details,
+		message,
+		operation: 'where',
+		table,
+	});
+
+const unknownOperatorError = (field: string, operator: string) =>
+	invalidWhereError(
+		`Unknown filter operator "${operator}" for field "${field}".`,
+		{ field, operator },
+	);
+
+const invalidOperandError = (field: string, operator: string) =>
+	invalidWhereError(
+		`Invalid value for filter operator "${operator}" on field "${field}".`,
+		{ field, operator },
+	);
+
 export const orderDirection = (value: unknown): 'asc' | 'desc' =>
 	value === 'desc' || (isPlainObject(value) && value.direction === 'desc')
 		? 'desc'
@@ -97,7 +168,7 @@ const compileSimpleWhere = (
 		if (value === undefined || runtime.relationNames.has(key)) return;
 
 		const column = runtime.columns[key];
-		if (!column || isScalarFilter(value) || isPlainObject(value)) return;
+		if (!column || isPlainObject(value)) return;
 
 		const field = rootAlias
 			? aliasedTableColumn(column, rootAlias)
@@ -233,17 +304,36 @@ const compilePattern = (
 const compileScalarFilter = (
 	column: AnyColumn,
 	value: unknown,
-	dialect?: string,
+	dialect: string | undefined,
+	field: string,
 ): SQL | undefined => {
 	if (value === undefined) return;
 	if (value === null) return isNull(column);
-	if (!isScalarFilter(value)) return eq(column, bind(column, value));
+	if (!isLiteralObject(value)) return eq(column, bind(column, value));
+
+	// One pass splits operators from other keys. An object without operators
+	// is a value on JSON-like columns and a typo anywhere else; `{}` filters
+	// nothing, like Prisma.
+	let isFilter = false;
+	let unknown: string | undefined;
+	for (const key in value)
+		if (isScalarOperator(key)) isFilter = true;
+		else if (value[key] !== undefined) unknown ??= key;
+	if (!isFilter) {
+		if (acceptsObjectValue(column)) return eq(column, bind(column, value));
+		if (unknown !== undefined) throw unknownOperatorError(field, unknown);
+		return;
+	}
+	if (unknown !== undefined) throw unknownOperatorError(field, unknown);
 
 	const filter = value;
-	const conditions: (SQL | undefined)[] = [];
-	const insensitive = filter.mode === 'insensitive';
+	const conditions: SQL[] = [];
+	const mode = filter.mode;
+	if (mode !== undefined && mode !== 'default' && mode !== 'insensitive')
+		throw invalidOperandError(field, 'mode');
+	const insensitive = mode === 'insensitive';
 
-	if ('equals' in filter)
+	if (filter.equals !== undefined)
 		conditions.push(
 			filter.equals === null
 				? isNull(column)
@@ -262,6 +352,7 @@ const compileScalarFilter = (
 		conditions.push(
 			compileListParam(column, filter.in, dialect, column, insensitive),
 		);
+	else if (filter.in !== undefined) throw invalidOperandError(field, 'in');
 	if (Array.isArray(filter.notIn))
 		conditions.push(
 			insensitive
@@ -280,6 +371,8 @@ const compileScalarFilter = (
 				),
 			),
 		);
+	else if (filter.notIn !== undefined)
+		throw invalidOperandError(field, 'notIn');
 	if (filter.lt !== undefined)
 		conditions.push(lt(column, bind(column, filter.lt)));
 	if (filter.lte !== undefined)
@@ -299,7 +392,8 @@ const compileScalarFilter = (
 				dialect,
 			),
 		);
-
+	else if (filter.contains !== undefined)
+		throw invalidOperandError(field, 'contains');
 	if (isPatternValue(filter.startsWith))
 		conditions.push(
 			compilePattern(
@@ -310,7 +404,8 @@ const compileScalarFilter = (
 				dialect,
 			),
 		);
-
+	else if (filter.startsWith !== undefined)
+		throw invalidOperandError(field, 'startsWith');
 	if (isPatternValue(filter.endsWith))
 		conditions.push(
 			compilePattern(
@@ -321,16 +416,18 @@ const compileScalarFilter = (
 				dialect,
 			),
 		);
+	else if (filter.endsWith !== undefined)
+		throw invalidOperandError(field, 'endsWith');
 
-	if ('not' in filter) {
+	if (filter.not !== undefined) {
 		const nested =
 			insensitive && isPatternValue(filter.not)
 				? lowerEq(column, encode(column, filter.not))
-				: compileScalarFilter(column, filter.not, dialect);
-		conditions.push(not(nested));
+				: compileScalarFilter(column, filter.not, dialect, field);
+		if (nested) conditions.push(not(nested));
 	}
 
-	return and(...conditions);
+	return conditions.length ? and(...conditions) : undefined;
 };
 
 const isJsonWhereFilter = (
@@ -356,6 +453,63 @@ const JSON_LIST_PARAM = {
 
 const isPgJsonbColumn = (column: AnyColumn) =>
 	(column as { columnType?: string }).columnType === 'PgJsonb';
+
+const isJsonColumn = (column: AnyColumn) =>
+	(column as { dataType?: string }).dataType === 'object json';
+
+const PRISMA_JSON_FILTER_KEYS = new Set([
+	'array_contains',
+	'array_starts_with',
+	'array_ends_with',
+	'string_contains',
+	'string_starts_with',
+	'string_ends_with',
+]);
+
+const PRISMA_JSON_FILTER_COMPANION_KEYS = new Set([
+	...PRISMA_JSON_FILTER_KEYS,
+	'equals',
+	'lt',
+	'lte',
+	'gt',
+	'gte',
+	'mode',
+	'not',
+	'path',
+]);
+
+const getPrismaJsonFilterKey = (value: unknown): string | undefined => {
+	let current = value;
+	for (let depth = 0; depth < 16 && isPlainObject(current); depth += 1) {
+		let match: string | undefined;
+		for (const key in current) {
+			if (!Object.hasOwn(current, key)) continue;
+			if (PRISMA_JSON_FILTER_KEYS.has(key)) {
+				match ??= key;
+				continue;
+			}
+			if (!PRISMA_JSON_FILTER_COMPANION_KEYS.has(key)) return;
+		}
+		if (match) return match;
+		if (!('not' in current)) return;
+		current = current.not;
+	}
+};
+
+const prismaJsonFilterError = (
+	column: string,
+	operator: string,
+	dialect: string | undefined,
+	table: string,
+) =>
+	new BetterDrizzleError({
+		code: BetterDrizzleErrorCode.JsonbQueryUnsupported,
+		column,
+		details: { operator },
+		dialect,
+		message: `JSON filter operator "${operator}" is not supported; pass a Drizzle sql fragment in where, or use { equals: ... } for whole-document equality.`,
+		table,
+	});
 
 /** Number of `.array()` dimensions declared on a PostgreSQL column. */
 export const getPgArrayDimensions = (column: AnyColumn) =>
@@ -500,7 +654,7 @@ const compileArrayElementScalarFilter = (
 	encoder: AnyColumn,
 	value: Record<string, unknown>,
 ): SQL | undefined => {
-	const conditions: (SQL | undefined)[] = [];
+	const conditions: SQL[] = [];
 	const bind = (entry: unknown) => sql.param(entry, encoder);
 	const pattern = (
 		entry: string | Placeholder,
@@ -578,10 +732,10 @@ const compileArrayElementScalarFilter = (
 		const nested = isScalarFilter(value.not)
 			? compileArrayElementScalarFilter(column, encoder, value.not)
 			: sql`${left} = ${right(value.not)}`;
-		conditions.push(not(nested));
+		if (nested) conditions.push(not(nested));
 	}
 
-	return and(...conditions);
+	return conditions.length ? and(...conditions) : undefined;
 };
 
 const compileArrayElementPredicate = (
@@ -662,7 +816,7 @@ const compileArrayFilter = (
 	value: Record<string, unknown>,
 	encoder: AnyColumn = column,
 ): SQL | undefined => {
-	const conditions: (SQL | undefined)[] = [];
+	const conditions: SQL[] = [];
 	const needsCardinality =
 		value.isEmpty !== undefined || value.length !== undefined;
 	const cardinality = needsCardinality
@@ -713,19 +867,21 @@ const compileArrayFilter = (
 		const lengthFilter = compileScalarFilter(
 			cardinality as unknown as AnyColumn,
 			value.length,
+			undefined,
+			'length',
 		);
 		if (lengthFilter) conditions.push(lengthFilter);
 	}
 	if ('not' in value) {
 		if (isPlainObject(value.not)) {
 			const nested = compileArrayFilter(column, value.not, encoder);
-			conditions.push(not(nested));
+			if (nested) conditions.push(not(nested));
 		} else if (value.not === null) conditions.push(not(isNull(column)));
 		else if (value.not !== undefined)
 			conditions.push(not(eq(column, bind(encoder, value.not))));
 	}
 
-	return and(...conditions);
+	return conditions.length ? and(...conditions) : undefined;
 };
 
 const compileJsonPathFilter = (
@@ -808,7 +964,7 @@ const compileJsonPathFilter = (
 	const isNumber = (entry: unknown) =>
 		typeof entry === 'number' || entry instanceof Placeholder;
 	if (!isScalarFilter(value)) return compare(value);
-	const conditions: (SQL | undefined)[] = [];
+	const conditions: SQL[] = [];
 	if ('equals' in value) {
 		const condition = compare(value.equals);
 		if (condition) conditions.push(condition);
@@ -858,9 +1014,9 @@ const compileJsonPathFilter = (
 			insensitive && isPatternValue(value.not)
 				? compare(value.not)
 				: compileJsonPathFilter(column, path, value.not);
-		conditions.push(not(nested));
+		if (nested) conditions.push(not(nested));
 	}
-	return and(...conditions);
+	return conditions.length ? and(...conditions) : undefined;
 };
 
 const makeJoinCondition = (
@@ -896,15 +1052,38 @@ const makeJoinCondition = (
 	return conditions.length ? and(...conditions) : undefined;
 };
 
+const andWith = (left: SQL | undefined, right: SQL) =>
+	left ? (and(left, right) as SQL) : right;
+
 const compileRelationFilter = <Schema extends AnySchema, Meta>(
 	context: WhereCompilerContext<Schema, Meta>,
 	relationName: string,
-	value: unknown,
+	filter: unknown,
 ) => {
-	if (!isPlainObject(value)) return;
-
+	if (filter === undefined) return;
 	const relationState = context.runtime.relations[relationName];
 	if (!relationState) return;
+
+	// A to-one relation takes Prisma's shorthands: `null` means no related
+	// row, and a where object without `is` / `isNot` means `is`.
+	const toOne = relationState.kind === 'one';
+	let value: Record<string, unknown>;
+	if (toOne && filter === null) value = NO_RELATED_ROW;
+	else if (!isLiteralObject(filter))
+		throw invalidWhereError(
+			`Relation filter "${relationName}" on "${context.runtime.dbName}" must be an object.`,
+			{ relation: relationName },
+			context.runtime.dbName,
+		);
+	else if (toOne && !('is' in filter || 'isNot' in filter))
+		value = { is: filter };
+	else {
+		const operators = toOne ? TO_ONE_FILTER_KEYS : TO_MANY_FILTER_KEYS;
+		for (const key in filter)
+			if (!operators.has(key) && filter[key] !== undefined)
+				throw unknownOperatorError(relationName, key);
+		value = filter;
+	}
 
 	const relationRuntime = getTableRuntime(context, relationState.tableName);
 	// Under the relational query builder the parent table is aliased to its
@@ -944,7 +1123,7 @@ const compileRelationFilter = <Schema extends AnySchema, Meta>(
 				),
 			)
 		: makeJoinCondition(fields, references, relationRuntime.table);
-	const subquery = context.db.select({ one: sql`1` }).from(targetTable);
+	const subquery = () => context.db.select({ one: sql`1` }).from(targetTable);
 	// Scope conditions stay outside any negation: out-of-scope rows are absent.
 	const targetScope = scopePredicate(context, relationRuntime, targetAlias);
 	const buildNestedWhere = (nestedWhere?: Record<string, unknown>) =>
@@ -1018,111 +1197,151 @@ const compileRelationFilter = <Schema extends AnySchema, Meta>(
 				.innerJoin(targetTable, and(...link))
 				.where(and(...correlate, throughScope, targetScope, predicate));
 
-		if ('some' in value)
-			return exists(
-				linked(buildNestedWhere(value.some as Record<string, unknown>)),
-			);
-		if ('none' in value)
-			return notExists(
-				linked(buildNestedWhere(value.none as Record<string, unknown>)),
-			);
-		if ('every' in value) {
-			const nestedWhere = buildNestedWhere(
-				value.every as Record<string, unknown>,
-			);
-			return notExists(
-				linked(nestedWhere ? not(nestedWhere) : undefined),
-			);
-		}
-		return;
-	}
-
-	if (relationState.kind === 'many') {
-		if ('some' in value)
-			return exists(
-				subquery.where(
-					and(
-						joinCondition,
-						targetScope,
+		let condition: SQL | undefined;
+		if (value.some !== undefined)
+			condition = andWith(
+				condition,
+				exists(
+					linked(
 						buildNestedWhere(value.some as Record<string, unknown>),
 					),
 				),
 			);
-
-		if ('none' in value)
-			return notExists(
-				subquery.where(
-					and(
-						joinCondition,
-						targetScope,
+		if (value.none !== undefined)
+			condition = andWith(
+				condition,
+				notExists(
+					linked(
 						buildNestedWhere(value.none as Record<string, unknown>),
 					),
 				),
 			);
-
-		if ('every' in value) {
+		if (value.every !== undefined) {
 			const nestedWhere = buildNestedWhere(
 				value.every as Record<string, unknown>,
 			);
-			return notExists(
-				subquery.where(
-					and(
-						joinCondition,
-						targetScope,
-						nestedWhere ? not(nestedWhere) : undefined,
-					),
-				),
-			);
+			if (nestedWhere)
+				condition = andWith(
+					condition,
+					notExists(linked(not(nestedWhere))),
+				);
 		}
-
-		return;
+		return condition;
 	}
 
-	if (relationState.kind === 'one') {
-		if ('is' in value) {
-			if (value.is === null)
-				return notExists(
-					subquery.where(and(joinCondition, targetScope)),
-				);
-
-			const membership = buildMembershipFilter(
-				value.is as Record<string, unknown>,
-			);
-			if (membership) return membership;
-
-			return exists(
-				subquery.where(
-					and(
-						joinCondition,
-						targetScope,
-						buildNestedWhere(value.is as Record<string, unknown>),
-					),
-				),
-			);
-		}
-
-		if ('isNot' in value) {
-			if (value.isNot === null)
-				return exists(subquery.where(and(joinCondition, targetScope)));
-
-			const membership = buildMembershipFilter(
-				value.isNot as Record<string, unknown>,
-				true,
-			);
-			if (membership) return membership;
-
-			return notExists(
-				subquery.where(
-					and(
-						joinCondition,
-						targetScope,
-						buildNestedWhere(
-							value.isNot as Record<string, unknown>,
+	if (relationState.kind === 'many') {
+		let condition: SQL | undefined;
+		if (value.some !== undefined)
+			condition = andWith(
+				condition,
+				exists(
+					subquery().where(
+						and(
+							joinCondition,
+							targetScope,
+							buildNestedWhere(
+								value.some as Record<string, unknown>,
+							),
 						),
 					),
 				),
 			);
+
+		if (value.none !== undefined)
+			condition = andWith(
+				condition,
+				notExists(
+					subquery().where(
+						and(
+							joinCondition,
+							targetScope,
+							buildNestedWhere(
+								value.none as Record<string, unknown>,
+							),
+						),
+					),
+				),
+			);
+
+		if (value.every !== undefined) {
+			const nestedWhere = buildNestedWhere(
+				value.every as Record<string, unknown>,
+			);
+			if (nestedWhere)
+				condition = andWith(
+					condition,
+					notExists(
+						subquery().where(
+							and(joinCondition, targetScope, not(nestedWhere)),
+						),
+					),
+				);
 		}
+
+		return condition;
+	}
+
+	if (relationState.kind === 'one') {
+		let condition: SQL | undefined;
+		if (value.is !== undefined) {
+			const membership =
+				value.is === null
+					? undefined
+					: buildMembershipFilter(
+							value.is as Record<string, unknown>,
+						);
+			condition = andWith(
+				condition,
+				value.is === null
+					? notExists(
+							subquery().where(and(joinCondition, targetScope)),
+						)
+					: (membership ??
+							exists(
+								subquery().where(
+									and(
+										joinCondition,
+										targetScope,
+										buildNestedWhere(
+											value.is as Record<string, unknown>,
+										),
+									),
+								),
+							)),
+			);
+		}
+
+		if (value.isNot !== undefined) {
+			const membership =
+				value.isNot === null
+					? undefined
+					: buildMembershipFilter(
+							value.isNot as Record<string, unknown>,
+							true,
+						);
+			condition = andWith(
+				condition,
+				value.isNot === null
+					? exists(subquery().where(and(joinCondition, targetScope)))
+					: (membership ??
+							notExists(
+								subquery().where(
+									and(
+										joinCondition,
+										targetScope,
+										buildNestedWhere(
+											value.isNot as Record<
+												string,
+												unknown
+											>,
+										),
+									),
+								),
+							)),
+			);
+		}
+
+		return condition;
 	}
 };
 
@@ -1165,46 +1384,58 @@ export const compileWhereInput = <Schema extends AnySchema, Meta>(
 	for (const key in where) {
 		const value = where[key];
 
-		if (key === 'AND' && Array.isArray(value)) {
-			const nested: SQL[] = [];
-
-			for (const entry of value) {
+		if (key === 'AND' || key === 'OR') {
+			// Like Prisma, both take one where object as well as an array.
+			if (!Array.isArray(value)) {
 				const clause = compileWhereInput(
 					context,
-					entry as Record<string, unknown>,
+					value as CompilableWhere,
 				);
-				if (clause) nested.push(clause);
+				if (clause) conditions.push(clause);
+				continue;
 			}
-			const clause = and(...nested);
-			if (clause) conditions.push(clause);
-			continue;
-		}
-
-		if (key === 'OR' && Array.isArray(value)) {
+			if (key === 'AND') {
+				// Top-level conditions are already AND-ed together.
+				for (const entry of value) {
+					const clause = compileWhereInput(
+						context,
+						entry as CompilableWhere,
+					);
+					if (clause) conditions.push(clause);
+				}
+				continue;
+			}
+			// No branch matches nothing; a branch without a condition (`{}`)
+			// matches every row, so the OR adds none. Every branch still
+			// compiles, so a bad key in a later one throws.
 			const nested: SQL[] = [];
-
+			let matchesAll = false;
 			for (const entry of value) {
+				if (entry == null) continue;
 				const clause = compileWhereInput(
 					context,
-					entry as Record<string, unknown>,
+					entry as CompilableWhere,
 				);
 				if (clause) nested.push(clause);
+				else matchesAll = true;
 			}
-			const clause = or(...nested);
-			if (clause) conditions.push(clause);
+			if (!matchesAll)
+				conditions.push(
+					nested.length ? (or(...nested) as SQL) : sql`false`,
+				);
 			continue;
 		}
 
 		if (key === 'NOT') {
 			const entries = Array.isArray(value) ? value : [value];
-			const nested: (SQL | undefined)[] = [];
+			const nested: SQL[] = [];
 
 			for (const entry of entries) {
 				const clause = compileWhereInput(
 					context,
 					entry as Record<string, unknown>,
 				);
-				nested.push(not(clause));
+				if (clause) nested.push(not(clause));
 			}
 			const clause = and(...nested);
 			if (clause) conditions.push(clause);
@@ -1227,7 +1458,12 @@ export const compileWhereInput = <Schema extends AnySchema, Meta>(
 					operation: 'where',
 					table: context.runtime.dbName,
 				});
-			continue;
+			if (value === undefined) continue;
+			throw invalidWhereError(
+				`Unknown field "${key}" in where for table "${context.runtime.dbName}".`,
+				{ field: key },
+				context.runtime.dbName,
+			);
 		}
 
 		const field = context.rootAlias
@@ -1263,6 +1499,14 @@ export const compileWhereInput = <Schema extends AnySchema, Meta>(
 					table: context.tableName,
 				});
 			for (const path in jsonPaths) {
+				const prismaFilter = getPrismaJsonFilterKey(jsonPaths[path]);
+				if (prismaFilter)
+					throw prismaJsonFilterError(
+						key,
+						prismaFilter,
+						context.dialect,
+						context.tableName,
+					);
 				const clause = compileJsonPathFilter(
 					field,
 					path,
@@ -1271,6 +1515,17 @@ export const compileWhereInput = <Schema extends AnySchema, Meta>(
 				if (clause) conditions.push(clause);
 			}
 			continue;
+		}
+
+		if (isJsonColumn(column) && !isPgArrayColumn(column)) {
+			const prismaFilter = getPrismaJsonFilterKey(value);
+			if (prismaFilter)
+				throw prismaJsonFilterError(
+					key,
+					prismaFilter,
+					context.dialect,
+					context.tableName,
+				);
 		}
 
 		if (isPgArrayColumn(column) && isArrayFilter(value)) {
@@ -1288,7 +1543,12 @@ export const compileWhereInput = <Schema extends AnySchema, Meta>(
 			continue;
 		}
 
-		const scalarFilter = compileScalarFilter(field, value, context.dialect);
+		const scalarFilter = compileScalarFilter(
+			field,
+			value,
+			context.dialect,
+			key,
+		);
 		if (scalarFilter) conditions.push(scalarFilter);
 	}
 
@@ -1309,32 +1569,60 @@ export const compileWhereInput = <Schema extends AnySchema, Meta>(
 export const compileOrderBy = <Schema extends AnySchema, Meta>(
 	context: WhereCompilerContext<Schema, Meta>,
 	orderBy?: OrderByInput<Schema, BetterTableKey<Schema>>,
+	cursor?: CursorInput<Schema, BetterTableKey<Schema>> | Placeholder,
+	take?: unknown,
 ) => {
-	if (!orderBy) return;
-
-	const entries = Array.isArray(orderBy) ? orderBy : [orderBy];
+	if (!orderBy && !cursor) return;
+	const backwards = Boolean(cursor) && typeof take === 'number' && take < 0;
+	const entries = orderBy
+		? Array.isArray(orderBy)
+			? orderBy
+			: [orderBy]
+		: undefined;
 	const clauses: SQL[] = [];
 
-	for (const entry of entries)
-		for (const key in entry as Record<string, unknown>) {
-			const value = (entry as Record<string, unknown>)[key];
-			const column = context.runtime.columns[key];
+	if (entries)
+		for (const entry of entries)
+			for (const key in entry as Record<string, unknown>) {
+				const value = (entry as Record<string, unknown>)[key];
+				if (value === undefined) continue;
+				const column = context.runtime.columns[key];
 
-			if (column) pushOrder(clauses, context.dialect, column, value);
-			else
-				compileRelationOrder(
-					context,
-					context.runtime,
-					context.rootAlias,
-					key,
-					value,
-					0,
-					undefined,
-					clauses,
-				);
+				if (column)
+					pushOrder(
+						clauses,
+						context.dialect,
+						column,
+						value,
+						backwards,
+					);
+				else
+					compileRelationOrder(
+						context,
+						context.runtime,
+						context.rootAlias,
+						key,
+						value,
+						0,
+						undefined,
+						clauses,
+					);
+			}
+
+	if (clauses.length) return clauses;
+	if (!cursor) return;
+	const values =
+		cursor instanceof Placeholder
+			? cursorParamValues(context.runtime, cursor, orderBy)
+			: (cursor as Record<string, unknown>);
+	for (const key in values) {
+		if (!Object.hasOwn(values, key)) continue;
+		const column = context.runtime.columns[key];
+		if (column) {
+			clauses.push(backwards ? desc(column) : asc(column));
+			return clauses;
 		}
-
-	return clauses.length ? clauses : undefined;
+	}
 };
 
 const pushOrder = (
@@ -1342,9 +1630,14 @@ const pushOrder = (
 	dialect: string | undefined,
 	expression: SQLWrapper | AnyColumn,
 	value: unknown,
+	reverse = false,
 ) => {
-	const direction = orderDirection(value);
-	const nulls = orderNulls(value);
+	let direction = orderDirection(value);
+	let nulls = orderNulls(value);
+	if (reverse) {
+		direction = direction === 'asc' ? 'desc' : 'asc';
+		if (nulls) nulls = nulls === 'first' ? 'last' : 'first';
+	}
 	if (!nulls) {
 		clauses.push(direction === 'desc' ? desc(expression) : asc(expression));
 		return;
@@ -1604,6 +1897,10 @@ export const buildRelationCount = <Schema extends AnySchema, Meta>(
 		)})`;
 };
 
+// Auto-added primary-key sorts may be absent from tokens issued before
+// cursor pagination included primary-key tiebreakers.
+export const CURSOR_TIEBREAKER = Symbol('cursorTiebreaker');
+
 /**
  * Binds every field of a prepared cursor to the one cursor param. Each
  * field encoder reads its own key from the cursor object at execution time.
@@ -1612,6 +1909,7 @@ export const cursorParam = (
 	runtime: TableRuntime,
 	cursor: Placeholder,
 	key: string,
+	optional = false,
 ) => {
 	const column = runtime.columns[key] as AnyColumn;
 	return sql.param(
@@ -1620,6 +1918,9 @@ export const cursorParam = (
 			mapToDriverValue: {
 				value: (value: Record<string, unknown>) => {
 					const field = value[key];
+					// SQL comparisons with NULL disable this tiebreaker and its
+					// following equal-prefix branches for a legacy token.
+					if (optional && field === undefined) return null;
 					if (field === null || field === undefined)
 						throw new BetterDrizzleError({
 							code: BetterDrizzleErrorCode.InvalidArgs,
@@ -1648,8 +1949,20 @@ const cursorParamValues = (
 		: runtime.primaryKeyFields.map((key) => ({ [key]: 'asc' }));
 	for (const entry of entries)
 		for (const key in entry as Record<string, unknown>)
-			if (runtime.columns[key])
-				values[key] = cursorParam(runtime, cursor, key);
+			if (
+				runtime.columns[key] &&
+				(entry as Record<string, unknown>)[key] !== undefined
+			)
+				values[key] = cursorParam(
+					runtime,
+					cursor,
+					key,
+					Boolean(
+						(entry as Record<PropertyKey, unknown>)[
+							CURSOR_TIEBREAKER
+						],
+					),
+				);
 	return values;
 };
 
@@ -1672,6 +1985,7 @@ export const compileCursorWhere = <Schema extends AnySchema, Meta>(
 	take?: unknown,
 ) => {
 	if (!cursor) return;
+	const backwards = typeof take === 'number' && take < 0;
 
 	const values =
 		cursor instanceof Placeholder
@@ -1692,13 +2006,21 @@ export const compileCursorWhere = <Schema extends AnySchema, Meta>(
 	if (entries)
 		for (const entry of entries)
 			for (const key in entry as Record<string, unknown>) {
+				const value = (entry as Record<string, unknown>)[key];
+				if (value === undefined) continue;
 				const column = context.runtime.columns[key];
 				if (!column) {
 					if (context.runtime.relations[key])
 						throw relationCursorError(context.runtime, key);
 					continue;
 				}
-				if (!(key in values) || values[key] === undefined)
+				if (!(key in values) || values[key] === undefined) {
+					if (
+						(entry as Record<PropertyKey, unknown>)[
+							CURSOR_TIEBREAKER
+						]
+					)
+						break;
 					throw new BetterDrizzleError({
 						code: BetterDrizzleErrorCode.InvalidArgs,
 						details: { cursorField: key },
@@ -1706,41 +2028,51 @@ export const compileCursorWhere = <Schema extends AnySchema, Meta>(
 						operation: 'cursor',
 						table: context.runtime.dbName,
 					});
+				}
 
-				const value = (entry as Record<string, unknown>)[key];
-				const direction = orderDirection(value);
+				let direction = orderDirection(value);
+				let nulls =
+					orderNulls(value) ??
+					(context.dialect === 'pg'
+						? direction === 'asc'
+							? 'last'
+							: 'first'
+						: direction === 'asc'
+							? 'first'
+							: 'last');
+				if (backwards) {
+					direction = direction === 'asc' ? 'desc' : 'asc';
+					nulls = nulls === 'first' ? 'last' : 'first';
+				}
 				orderedFields.push({
 					column,
 					direction,
-					nulls:
-						orderNulls(value) ??
-						(context.dialect === 'pg'
-							? direction === 'asc'
-								? 'last'
-								: 'first'
-							: direction === 'asc'
-								? 'first'
-								: 'last'),
+					nulls,
 					value: values[key],
 				});
 			}
 
 	if (orderedFields.length === 0) {
-		const [cursorField, value] =
-			Object.entries(values).find(
-				([key]) => context.runtime.columns[key],
-			) ?? [];
-		if (!cursorField) return;
-
-		const column = context.runtime.columns[cursorField];
-		if (!column) return;
-
-		orderedFields.push({
-			column,
-			direction: typeof take === 'number' && take < 0 ? 'desc' : 'asc',
-			nulls: undefined,
-			value,
-		});
+		for (const key in values) {
+			if (!Object.hasOwn(values, key)) continue;
+			const column = context.runtime.columns[key];
+			if (!column) continue;
+			orderedFields.push({
+				column,
+				direction: backwards ? 'desc' : 'asc',
+				nulls:
+					context.dialect === 'pg'
+						? backwards
+							? 'first'
+							: 'last'
+						: backwards
+							? 'last'
+							: 'first',
+				value: values[key],
+			});
+			break;
+		}
+		if (!orderedFields.length) return;
 	}
 
 	const equalPrefix: SQL[] = [];
@@ -1756,7 +2088,7 @@ export const compileCursorWhere = <Schema extends AnySchema, Meta>(
 				field.nulls === 'first' ? isNotNull(field.column) : undefined;
 		else
 			afterValue =
-				field.nulls === 'last'
+				field.nulls === 'last' && !field.column.notNull
 					? or(comparison, isNull(field.column))
 					: comparison;
 
@@ -1907,9 +2239,13 @@ const reverseOrderBy = <Schema extends AnySchema>(
 
 	for (const entry of entries) {
 		const reversedEntry = Object.create(null) as Record<string, unknown>;
+		if ((entry as Record<PropertyKey, unknown>)[CURSOR_TIEBREAKER])
+			(reversedEntry as Record<PropertyKey, unknown>)[CURSOR_TIEBREAKER] =
+				true;
 
 		for (const key in entry as Record<string, unknown>) {
 			const value = (entry as Record<string, unknown>)[key];
+			if (value === undefined) continue;
 			const direction = orderDirection(value);
 			const nulls = orderNulls(value);
 			const reversedDirection = direction === 'asc' ? 'desc' : 'asc';

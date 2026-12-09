@@ -7,6 +7,7 @@ import {
 	gt,
 	inArray,
 	lte,
+	not,
 	or,
 	type SQL,
 	type SQLWrapper,
@@ -81,32 +82,24 @@ const encodeValue = (value: unknown) => {
 	return `${typeof value}:${String(value)}`;
 };
 
-const rowKey = (
+export const rowKey = (
 	runtime: TableRuntime,
 	row: Record<string, unknown>,
 	columns: readonly AnyColumn[],
 ) => {
-	const values = new Array(columns.length);
+	if (columns.length === 0) return;
+	let key = '';
 	for (let index = 0; index < columns.length; index += 1) {
 		const column = columns[index];
 		if (!column) return;
 		const value = row[columnKey(runtime, column)];
 		if (value === null || value === undefined) return;
-		values[index] = encodeValue(value);
+		const encoded = encodeValue(value);
+		if (columns.length === 1) return encoded;
+		// Length prefixes keep delimiters inside composite values unambiguous.
+		key += `${encoded.length}:${encoded}`;
 	}
-	return values.join('|');
-};
-
-const primaryKeyColumns = (runtime: TableRuntime) => {
-	const columns: AnyColumn[] = [];
-	for (const field of runtime.primaryKeyFields)
-		for (const key in runtime.columns) {
-			const column = runtime.columns[key];
-			if (column?.name !== field) continue;
-			columns.push(column);
-			break;
-		}
-	return columns;
+	return key;
 };
 
 /**
@@ -306,34 +299,52 @@ export const prepareRelationalRead = <Schema extends AnySchema, Meta>(
 	};
 };
 
-const buildLinkPredicate = (
+// Keep each link below common bind limits and composite OR-depth limits.
+const RELATION_BATCH_PARAMS = 10_000;
+const RELATION_BATCH_TERMS = 200;
+
+export function* buildLinkPredicates(
 	parentRuntime: TableRuntime,
 	parents: readonly Record<string, unknown>[],
 	parentFields: readonly AnyColumn[],
 	targetFields: readonly AnyColumn[],
-) => {
+	maxParams: number,
+): Generator<SQL> {
 	if (parentFields.length === 1 && targetFields.length === 1) {
 		const parentField = parentFields[0];
 		const targetField = targetFields[0];
 		if (!parentField || !targetField) return;
 		const parentKey = columnKey(parentRuntime, parentField);
-		const values = [];
+		let values = [];
 		const seen = new Set<unknown>();
 		for (const parent of parents) {
 			const value = parent[parentKey];
-			if (value === null || value === undefined || seen.has(value))
-				continue;
-			seen.add(value);
+			if (value === null || value === undefined) continue;
+			const key =
+				value instanceof Date || value instanceof Uint8Array
+					? encodeValue(value)
+					: value;
+			if (seen.has(key)) continue;
+			seen.add(key);
 			values.push(value);
+			if (values.length === maxParams) {
+				yield inArray(targetField, values);
+				values = [];
+			}
 		}
-		return values.length ? inArray(targetField, values) : undefined;
+		if (values.length) yield inArray(targetField, values);
+		return;
 	}
 
-	const conditions = [];
+	const batchSize = Math.min(
+		RELATION_BATCH_TERMS,
+		Math.max(1, Math.floor(maxParams / parentFields.length)),
+	);
+	let conditions = [];
 	const seen = new Set<string>();
 	for (const parent of parents) {
 		const parts = [];
-		const encoded = [];
+		let key = '';
 		for (let index = 0; index < parentFields.length; index += 1) {
 			const parentField = parentFields[index];
 			const targetField = targetFields[index];
@@ -343,16 +354,20 @@ const buildLinkPredicate = (
 				parts.length = 0;
 				break;
 			}
-			encoded.push(encodeValue(value));
+			const encoded = encodeValue(value);
+			key += `${encoded.length}:${encoded}`;
 			parts.push(eq(targetField, value));
 		}
-		const key = encoded.join('|');
 		if (!parts.length || seen.has(key)) continue;
 		seen.add(key);
 		conditions.push(and(...parts));
+		if (conditions.length === batchSize) {
+			yield or(...conditions)!;
+			conditions = [];
+		}
 	}
-	return conditions.length ? or(...conditions) : undefined;
-};
+	if (conditions.length) yield or(...conditions)!;
+}
 
 export const getRelationCountSelection = <Schema extends AnySchema, Meta>(
 	context: RuntimeContext<Schema, Meta>,
@@ -516,25 +531,109 @@ const loadRelation = async <Schema extends AnySchema, Meta>(
 		args?.orderBy as never,
 		args?.take as number | undefined,
 	);
-	const orderBy = compileOrderBy(whereContext, args?.orderBy as never);
+	const orderBy = compileOrderBy(
+		whereContext,
+		args?.orderBy as never,
+		args?.cursor as never,
+		args?.take,
+	);
 	const page = relationPage(args);
 	const scope = scopePredicate(context, targetRuntime);
-	let rows: Record<string, unknown>[];
+	const throughRuntime = relation.through
+		? getTableRuntime(context, relation.through.tableName)
+		: undefined;
+	const throughScope = throughRuntime
+		? scopePredicate(context, throughRuntime)
+		: undefined;
+	let batchParams = Math.min(RELATION_BATCH_PARAMS, context.driver.maxParams);
+	if (
+		context.driver.maxParams < RELATION_BATCH_PARAMS ||
+		nestedWhere ||
+		cursorWhere ||
+		scope ||
+		throughScope ||
+		orderBy?.length ||
+		target.visible.has('count') ||
+		target.visible.has('_count')
+	) {
+		// Reserve bindings from the rest of the statement before adding links.
+		let query = context.db
+			.select(target.selection)
+			.from(targetRuntime.table)
+			.where(and(nestedWhere, cursorWhere, scope, throughScope));
+		if (orderBy?.length) query = query.orderBy(...orderBy);
+		const { params } = (
+			query as unknown as {
+				toSQL(): { params: unknown[] };
+			}
+		).toSQL();
+		const available =
+			context.driver.maxParams -
+			params.length -
+			(page.skip ? 1 : 0) -
+			(page.take === undefined ? 0 : 1);
+		if (available < relation.fields.length)
+			throw new BetterDrizzleError({
+				code: BetterDrizzleErrorCode.InvalidArgs,
+				message:
+					'Relation filters leave no bind parameters for parent keys.',
+				operation: 'relation',
+				table: targetRuntime.dbName,
+			});
+		batchParams = Math.min(batchParams, available);
+	}
+	let rows: Record<string, unknown>[] = [];
 	let parentKeyForRow: (row: Record<string, unknown>) => string | undefined;
+	const grouped = new Map<string, Record<string, unknown>[]>();
+	const appendRows = (batchRows: Record<string, unknown>[]) => {
+		const groups = grouped.size
+			? new Map<string, Record<string, unknown>[]>()
+			: grouped;
+		for (const row of batchRows) {
+			const key = parentKeyForRow(row);
+			if (!key) continue;
+			const group = groups.get(key);
+			if (group) group.push(row);
+			else groups.set(key, [row]);
+		}
+		if (groups === grouped) {
+			rows = batchRows;
+			return;
+		}
+		// SQL collations can make distinct input keys match the same group.
+		// Keep the first complete group, including legitimate duplicate rows.
+		for (const [key, group] of groups) {
+			if (grouped.has(key)) continue;
+			grouped.set(key, group);
+			for (const row of group) rows.push(row);
+		}
+	};
 
 	if (relation.kind === 'manyToMany') {
 		const through = relation.through;
-		if (!through) return;
-		const throughRuntime = getTableRuntime(context, through.tableName);
-		const throughScope = scopePredicate(context, throughRuntime);
-		const link = buildLinkPredicate(
+		if (!through || !throughRuntime) return;
+		parentKeyForRow = (row) => {
+			let key = '';
+			for (let index = 0; index < relation.fields.length; index += 1) {
+				const value = row[`__better_parent_${index}`];
+				if (value === null || value === undefined) return;
+				const encoded = encodeValue(value);
+				key +=
+					relation.fields.length === 1
+						? encoded
+						: `${encoded.length}:${encoded}`;
+				delete row[`__better_parent_${index}`];
+			}
+			return key;
+		};
+		for (const link of buildLinkPredicates(
 			parentRuntime,
 			parents,
 			relation.fields,
 			through.sourceFields,
-		);
-		if (!link) rows = [];
-		else {
+			batchParams,
+		)) {
+			let batchRows: Record<string, unknown>[];
 			const selection = {
 				...target.selection,
 			} as Record<string, unknown>;
@@ -571,7 +670,7 @@ const loadRelation = async <Schema extends AnySchema, Meta>(
 						),
 					)
 					.as('__better_relation');
-				rows = await selectRelationPage(
+				batchRows = await selectRelationPage(
 					context,
 					ranked,
 					page.skip,
@@ -592,28 +691,21 @@ const loadRelation = async <Schema extends AnySchema, Meta>(
 						),
 					);
 				if (orderBy?.length) query = query.orderBy(...orderBy);
-				rows = await query;
+				batchRows = await query;
 			}
+			appendRows(batchRows);
 		}
-		parentKeyForRow = (row) => {
-			const values = [];
-			for (let index = 0; index < relation.fields.length; index += 1) {
-				const value = row[`__better_parent_${index}`];
-				if (value === null || value === undefined) return;
-				values.push(encodeValue(value));
-				delete row[`__better_parent_${index}`];
-			}
-			return values.join('|');
-		};
 	} else {
-		const link = buildLinkPredicate(
+		parentKeyForRow = (row) =>
+			rowKey(targetRuntime, row, relation.references);
+		for (const link of buildLinkPredicates(
 			parentRuntime,
 			parents,
 			relation.fields,
 			relation.references,
-		);
-		if (!link) rows = [];
-		else {
+			batchParams,
+		)) {
+			let batchRows: Record<string, unknown>[];
 			if (page.enabled) {
 				const ranked = context.db
 					.select({
@@ -626,7 +718,7 @@ const loadRelation = async <Schema extends AnySchema, Meta>(
 					.from(targetRuntime.table)
 					.where(and(link, nestedWhere, cursorWhere, scope))
 					.as('__better_relation');
-				rows = await selectRelationPage(
+				batchRows = await selectRelationPage(
 					context,
 					ranked,
 					page.skip,
@@ -638,20 +730,10 @@ const loadRelation = async <Schema extends AnySchema, Meta>(
 					.from(targetRuntime.table)
 					.where(and(link, nestedWhere, cursorWhere, scope));
 				if (orderBy?.length) query = query.orderBy(...orderBy);
-				rows = await query;
+				batchRows = await query;
 			}
+			appendRows(batchRows);
 		}
-		parentKeyForRow = (row) =>
-			rowKey(targetRuntime, row, relation.references);
-	}
-
-	const grouped = new Map<string, Record<string, unknown>[]>();
-	for (const row of rows) {
-		const key = parentKeyForRow(row);
-		if (!key) continue;
-		const group = grouped.get(key);
-		if (group) group.push(row);
-		else grouped.set(key, [row]);
 	}
 
 	const nestedSource = getRelationSource(targetRuntime, args);
@@ -672,6 +754,13 @@ const loadRelation = async <Schema extends AnySchema, Meta>(
 		const key = rowKey(parentRuntime, parent, relation.fields);
 		const group = key ? (grouped.get(key) ?? []) : [];
 		const related = page.enabled ? group : relationSlice(group, args);
+		if (
+			relation.kind !== 'one' &&
+			args?.cursor &&
+			typeof args.take === 'number' &&
+			args.take < 0
+		)
+			related.reverse();
 		if (relation.kind === 'one') parent[relationName] = related[0] ?? null;
 		else parent[relationName] = related;
 	}
@@ -863,7 +952,7 @@ const resolveSelectors = async <Schema extends AnySchema, Meta>(
 			relationName,
 			strict,
 		);
-		const key = rowKey(runtime, row, primaryKeyColumns(runtime));
+		const key = rowKey(runtime, row, runtime.primaryKey);
 		if (key && seen.has(key)) continue;
 		if (key) seen.add(key);
 		rows.push(row);
@@ -932,11 +1021,64 @@ const setColumnsFromTarget = (
 	}
 };
 
+const holdsUniqueTarget = (runtime: TableRuntime, relation: RelationState) => {
+	if (relation.fields.some((field) => field.notNull)) return false;
+	const fields = relation.fields.map((field) => columnKey(runtime, field));
+	if (fields.length === 1 && runtime.columns[fields[0] as string]?.isUnique)
+		return true;
+	return runtime.uniqueKeys.some(
+		(key) =>
+			key.length === fields.length &&
+			fields.every((field) => key.includes(field)),
+	);
+};
+
+// A nullable foreign key under a unique key links its target to one row at
+// most: like Prisma, connecting the target detaches the row holding it.
+const detachUniqueTargetHolder = async <Schema extends AnySchema, Meta>(
+	context: RuntimeContext<Schema, Meta>,
+	runtime: TableRuntime,
+	targetRuntime: TableRuntime,
+	relation: RelationState,
+	target: Record<string, unknown>,
+	current: Record<string, unknown> | undefined,
+) => {
+	if (!holdsUniqueTarget(runtime, relation)) return;
+	const conditions: SQL[] = [];
+	const detached = Object.create(null) as Record<string, unknown>;
+	for (let index = 0; index < relation.fields.length; index += 1) {
+		const source = relation.fields[index];
+		const reference = relation.references[index];
+		if (!source || !reference) continue;
+		conditions.push(
+			eq(source, target[columnKey(targetRuntime, reference)]),
+		);
+		detached[columnKey(runtime, source)] = null;
+	}
+	if (current) {
+		const self = compileWhereInput(
+			{
+				...context,
+				runtime,
+				tableName: runtime.tableConfig.name,
+			} as WhereCompilerContext<Schema, Meta>,
+			getPrimaryKeyWhere(runtime, current),
+		);
+		if (self) conditions.push(not(self));
+	}
+	assertImmutable(context, runtime, detached);
+	await context.db
+		.update(runtime.table)
+		.set(detached)
+		.where(scoped(context, runtime, and(...conditions), true));
+};
+
 export const prepareRelationWrite = async <Schema extends AnySchema, Meta>(
 	context: RuntimeContext<Schema, Meta>,
 	runtime: TableRuntime,
 	data: Record<string, unknown>,
 	create: boolean,
+	current?: Record<string, unknown>,
 ) => {
 	const split = splitRelationData(runtime, data);
 	const remaining = { ...split.relations };
@@ -968,6 +1110,15 @@ export const prepareRelationWrite = async <Schema extends AnySchema, Meta>(
 				relationName,
 			);
 		else target = null;
+		if (target)
+			await detachUniqueTargetHolder(
+				context,
+				runtime,
+				targetRuntime,
+				relation,
+				target,
+				current,
+			);
 		setColumnsFromTarget(
 			runtime,
 			targetRuntime,
@@ -1152,15 +1303,11 @@ const applyDirectRelation = async <Schema extends AnySchema, Meta>(
 		);
 		const selected = new Set(
 			connectTargets.map((row) =>
-				rowKey(targetRuntime, row, primaryKeyColumns(targetRuntime)),
+				rowKey(targetRuntime, row, targetRuntime.primaryKey),
 			),
 		);
 		for (const row of current) {
-			const key = rowKey(
-				targetRuntime,
-				row,
-				primaryKeyColumns(targetRuntime),
-			);
+			const key = rowKey(targetRuntime, row, targetRuntime.primaryKey);
 			if (selected.has(key)) continue;
 			await updateResolvedTarget(
 				context,

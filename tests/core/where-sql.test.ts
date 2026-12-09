@@ -153,8 +153,10 @@ describe('$where', () => {
 		});
 	});
 
-	test('rejects unknown columns at the type level', () => {
-		// @ts-expect-error unknown column
-		ctx.better.users.$where({ nope: 1 });
+	test('rejects unknown columns at the type level and at runtime', () => {
+		expect(() =>
+			// @ts-expect-error unknown column
+			ctx.better.users.$where({ nope: 1 }),
+		).toThrow('Unknown field "nope" in where for table "test_users".');
 	});
 });

@@ -25,7 +25,7 @@ Everything ships in one package, so there is a single version line to track.
 | `drizzle-orm` peer | `>=1.0.0-rc.5 <1.0.0-rc.6` (1.x only) |
 | `drizzle-orm` 0.x | Not supported - use better-drizzle `0.2.x` |
 | `typescript` peer | `^5` |
-| Node | `>=18` |
+| Node | `>=20` |
 
 The current release is tested against `drizzle-orm@1.0.0-rc.5`. The Drizzle instance must be created with `relations` from `defineRelations(...)`.
 
@@ -103,7 +103,7 @@ so case folding follows the database. SQLite's
 | relation stages under `deferredRelations` | Yes | Yes | Yes |
 
 SQLite uses `EXPLAIN QUERY PLAN`; MySQL uses the best available `EXPLAIN`
-form. Unsupported flags are reported back under `ignoredOptions` rather than
+form. `.explain()` throws on Cloudflare D1. Unsupported flags are reported back under `ignoredOptions` rather than
 silently dropped.
 
 ## Prepared statements
@@ -179,6 +179,19 @@ Rejected calls throw `ARRAY_QUERY_UNSUPPORTED` or `ARRAY_MUTATION_UNSUPPORTED`. 
 | `isolationLevel` | Yes | ignored | driver-dependent |
 | `readOnly` | Yes | ignored | driver-dependent |
 | transaction `comment` | PostgreSQL-oriented | ignored | driver-dependent |
+
+## Cloudflare D1
+
+D1 is detected automatically from `drizzle-orm/d1`. It reports as SQLite, with these differences:
+
+| Capability | D1 |
+| --- | --- |
+| transactions, `SAVEPOINT` | Not available: `client.transaction()` and relation writes run as separate statements with no rollback |
+| `createMany`, `upsertMany`, `updateEach` over 100 bind parameters | Split into chunks that fit, not atomic |
+| relation loading over 100 bind parameters | Batched |
+| `.explain()` | Throws `OPERATION_ERROR` |
+
+See [Cloudflare D1](/docs/guides/cloudflare-d1).
 
 ## Row locks
 
