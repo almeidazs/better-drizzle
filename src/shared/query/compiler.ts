@@ -443,6 +443,8 @@ const isJsonPathShorthand = (
 	return keys.length > 0 && keys.every((key) => key.includes('.'));
 };
 
+// JSON params are bound as text and cast in SQL: a `jsonb`-typed param would
+// make drivers such as postgres-js encode the already encoded string again.
 const JSON_PARAM = {
 	mapToDriverValue: (value: unknown) => JSON.stringify(value),
 };
@@ -903,7 +905,7 @@ const compileJsonPathFilter = (
 		if (entry instanceof Placeholder)
 			return insensitive
 				? and(eq(jsonType, 'string'), lowerEq(textValue, entry))
-				: sql`${jsonValue} = ${sql.param(entry, JSON_PARAM)}::jsonb`;
+				: sql`${jsonValue} = ${sql.param(entry, JSON_PARAM)}::text::jsonb`;
 		if (entry === null) return eq(jsonType, 'null');
 		if (typeof entry === 'string')
 			return and(
@@ -960,7 +962,7 @@ const compileJsonPathFilter = (
 	const anyParam = (entry: Placeholder) =>
 		insensitive
 			? (and(eq(jsonType, 'string'), lowerAny(textValue, entry)) as SQL)
-			: sql`${jsonValue} = any(${sql.param(entry, JSON_LIST_PARAM)}::jsonb[])`;
+			: sql`${jsonValue} = any(${sql.param(entry, JSON_LIST_PARAM)}::text[]::jsonb[])`;
 	const isNumber = (entry: unknown) =>
 		typeof entry === 'number' || entry instanceof Placeholder;
 	if (!isScalarFilter(value)) return compare(value);
