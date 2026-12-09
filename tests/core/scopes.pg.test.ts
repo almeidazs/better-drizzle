@@ -207,11 +207,9 @@ describe.skipIf(!DATABASE_URL)('model scopes (PostgreSQL)', () => {
 		const eu = createClient(pg, true, queries).$inRegion('eu');
 
 		const seen = await eu.transaction(async (tx) => {
-			const raw =
-				(await tx.$raw`select current_setting('app.region', true) as v`) as unknown as
-					| { rows: { v: string }[] }
-					| { v: string }[];
-			const rows = Array.isArray(raw) ? raw : raw.rows;
+			const rows = await tx.$raw<{
+				v: string;
+			}>`select current_setting('app.region', true) as v`;
 			const first = await tx.settings.findMany();
 			const nested = await tx.transaction((inner) =>
 				inner.settings.count(),
