@@ -284,14 +284,12 @@ describe('transactions', () => {
 	test('a failing async commit rejects the transaction and skips afterCommit', async () => {
 		const ctx = createContext();
 		const raw = ctx.raw as unknown as {
-			run: (query: {
-				queryChunks: Array<{ value: string[] }>;
-			}) => unknown;
+			run: (query: { queryChunks: Array<{ value: string }> }) => unknown;
 		};
 		const run = raw.run.bind(raw);
 		const statements: string[] = [];
 		raw.run = (query) => {
-			const text = query.queryChunks[0]?.value[0] ?? '';
+			const text = query.queryChunks[0]?.value ?? '';
 			statements.push(text);
 			if (text === 'commit')
 				return Promise.reject(new Error('SQLITE_BUSY'));
@@ -318,13 +316,11 @@ describe('transactions', () => {
 	test('a failing begin rejects without issuing a rollback', async () => {
 		const ctx = createContext();
 		const raw = ctx.raw as unknown as {
-			run: (query: {
-				queryChunks: Array<{ value: string[] }>;
-			}) => unknown;
+			run: (query: { queryChunks: Array<{ value: string }> }) => unknown;
 		};
 		const statements: string[] = [];
 		raw.run = (query) => {
-			statements.push(query.queryChunks[0]?.value[0] ?? '');
+			statements.push(query.queryChunks[0]?.value ?? '');
 			return Promise.reject(new Error('SQLITE_BUSY'));
 		};
 
@@ -450,15 +446,13 @@ describe('transactions', () => {
 			},
 		});
 		const raw = ctx.raw as unknown as {
-			run: (query: {
-				queryChunks: Array<{ value: string[] }>;
-			}) => unknown;
+			run: (query: { queryChunks: Array<{ value: string }> }) => unknown;
 		};
 		const run = raw.run.bind(raw);
 		let fail = true;
 		raw.run = (query) => {
 			const result = run(query);
-			if (fail && query.queryChunks[0]?.value[0] === 'rollback') {
+			if (fail && query.queryChunks[0]?.value === 'rollback') {
 				fail = false;
 				return Promise.reject(new Error('ROLLBACK_IO_FAILURE'));
 			}
