@@ -689,6 +689,21 @@ const withAbortGuard = async <T>(
 	}
 };
 
+/**
+ * Reads the rows out of a raw `db.execute()` result. Drivers return an array
+ * of rows (postgres-js, bun-sql), `{ rows }` (node-postgres, pglite, neon), or
+ * a `[rows, fields]` tuple (mysql2). Unknown shapes pass through unchanged.
+ */
+const getRawRows = (result: unknown, dialect: string): unknown[] => {
+	if (Array.isArray(result))
+		return dialect === 'mysql' && Array.isArray(result[0])
+			? result[0]
+			: result;
+	const rows = (result as { rows?: unknown } | null | undefined)?.rows;
+	if (Array.isArray(rows)) return rows;
+	return (result ?? []) as unknown[];
+};
+
 const executeRawQuery = async <
 	Schema extends AnySchema,
 	Meta,
@@ -1361,13 +1376,17 @@ export const createBoundClient = <
 			query,
 			rawOptions,
 			async (query) => {
-				const rows = (
+				const rows =
 					context.dialect === 'sqlite'
-						? await Promise.resolve(context.db.all?.(query) ?? [])
-						: await Promise.resolve(
-								context.db.execute?.(query) ?? [],
-							)
-				) as unknown[];
+						? ((await Promise.resolve(
+								context.db.all?.(query) ?? [],
+							)) as unknown[])
+						: getRawRows(
+								await Promise.resolve(
+									context.db.execute?.(query),
+								),
+								context.dialect,
+							);
 
 				const mapped = rawOptions.map
 					? rows.map((row: unknown) => rawOptions.map?.(row))
@@ -1503,15 +1522,17 @@ export const createBoundClient = <
 			})(),
 			rawOptions,
 			async (safeQuery) => {
-				const rows = (
+				const rows =
 					context.dialect === 'sqlite'
-						? await Promise.resolve(
+						? ((await Promise.resolve(
 								context.db.all?.(safeQuery) ?? [],
-							)
-						: await Promise.resolve(
-								context.db.execute?.(safeQuery) ?? [],
-							)
-				) as unknown[];
+							)) as unknown[])
+						: getRawRows(
+								await Promise.resolve(
+									context.db.execute?.(safeQuery),
+								),
+								context.dialect,
+							);
 
 				const mapped = rawOptions.map
 					? rows.map((row: unknown) => rawOptions.map?.(row))

@@ -36,7 +36,7 @@ export function GET() {
 - Latest release: ${pkg.version} (some pages document unreleased APIs marked "Added in <version>"; check the version in the project's package.json and the changelog before using them).
 - Requires \`drizzle-orm\` ${pkg.peerDependencies['drizzle-orm']} (Drizzle ORM 1.x with \`defineRelations\`). Projects on drizzle-orm 0.x must use better-drizzle 0.2.x.
 - Databases: PostgreSQL, MySQL, SQLite.
-- Install: \`npm install better-drizzle drizzle-orm@1.0.0-rc.4\`
+- Install: \`npm install better-drizzle drizzle-orm@1.0.0-rc.6\`
 - Setup: \`const db = better(drizzle({ client, relations }))\`, then \`db.<table>.findMany(...)\`. Raw Drizzle stays available.
 - Official plugins are subpath exports of the same package: ${subpaths}. There are no separate \`@better-drizzle/*\` packages.
 - Every page is available as Markdown by appending \`.md\` to its URL.

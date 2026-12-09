@@ -1,9 +1,9 @@
 ---
 title: Upgrade to 0.4
-description: Rename the relation count key from _count to count before the alias is removed in 0.5.
+description: Rename the relation count key from _count to count, read $raw rows directly, and move to Drizzle ORM 1.0.0-rc.6.
 icon: ArrowUpCircle
 seoTitle: 'Upgrade better-drizzle to 0.4'
-seoDescription: 'Rename the relation count key from _count to count in include and orderBy in better-drizzle 0.4. The _count alias is deprecated and removed in 0.5.'
+seoDescription: 'Upgrade to better-drizzle 0.4: rename _count to count in include and orderBy, read $raw rows on every driver, and move to Drizzle ORM 1.0.0-rc.6 on Node 20.19+.'
 ---
 
 ## `_count` is now `count`
@@ -36,3 +36,84 @@ const users = await client.users.findMany({
 `count` now always means the relation count in `include`. If a relation is named `count`, rename it before upgrading. See [reserved names](/docs/guides/limitations#reserved-names).
 
 The `better-drizzle/zod`, `better-drizzle/ata`, and cache plugins accept both spellings in 0.4. The ATA JSON Schema marks `_count` as `deprecated`.
+
+## `$raw` returns rows on every driver
+
+`$raw` and `$rawUnsafe` now return the array of rows their types promise. Before 0.4, `node-postgres`, `pglite`, and other drivers whose `execute()` returns `{ rows }` handed back that result object, and `mysql2` returned a `[rows, fields]` tuple, so `map` also failed on them.
+
+```ts tab="Before" tab-group="raw-rows"
+const result = await client.$raw`select id from users`;
+const rows = result.rows; // node-postgres
+const [rows] = result; // mysql2
+```
+
+```ts tab="After" tab-group="raw-rows"
+const rows = await client.$raw<{ id: number }>`select id from users`;
+```
+
+Remove workarounds that read `.rows` or the first tuple element. SQLite drivers and `postgres-js` already returned rows and are unchanged.
+
+## Drizzle ORM 1.0.0-rc.6
+
+better-drizzle now requires `drizzle-orm` `>=1.0.0-rc.6 <1.0.0-rc.7` and Node `^20.19.0 || >=22.12.0`. `drizzle-orm` 1.0.0-rc.6 ships as ESM only, so the CommonJS build of better-drizzle loads it through `require()` of ES modules, which needs those Node versions. Install the explicit version:
+
+<Tabs items={['npm', 'pnpm', 'yarn', 'bun']}>
+
+<Tab value="npm">
+
+```bash
+npm install better-drizzle drizzle-orm@1.0.0-rc.6
+```
+
+</Tab>
+
+<Tab value="pnpm">
+
+```bash
+pnpm add better-drizzle drizzle-orm@1.0.0-rc.6
+```
+
+</Tab>
+
+<Tab value="yarn">
+
+```bash
+yarn add better-drizzle drizzle-orm@1.0.0-rc.6
+```
+
+</Tab>
+
+<Tab value="bun">
+
+```bash
+bun add better-drizzle drizzle-orm@1.0.0-rc.6
+```
+
+</Tab>
+
+</Tabs>
+
+better-drizzle's own results are unchanged: `count`, `exists`, `paginate` totals, and relation counts keep the same types.
+
+The changes below come from Drizzle itself and can affect app code. See the [`1.0.0-rc.6` release notes](https://github.com/drizzle-team/drizzle-orm/releases/tag/v1.0.0-rc.6).
+
+- Drivers no longer configure output decoding globally. This covers the `bun-sql` `bigint` option, the transparent decoders in `postgres-js`, and the global `types.setTypeParser` in `neon-http` and `netlify-db`.
+- Client-level parsers that change the output of types Drizzle does not request per query (`pg` `types.setTypeParser`, `postgres` `types`, `mysql2` `typeCast`) now need custom codecs. Define them with `refineCodecs` from `drizzle-orm/codecs`.
+- Raw queries now honor the driver's configuration. This covers `db.execute(sql...)` and better-drizzle's [raw SQL helpers](/docs/advanced/raw-sql), which run through Drizzle. With default driver settings, `$raw` results change on PostgreSQL and MySQL:
+  - `node-postgres` returns `timestamp`, `timestamptz`, and `date` values as `Date` objects instead of strings, and `interval` as an object.
+  - `mysql2` returns `DATE`, `DATETIME`, and `TIMESTAMP` values as `Date` objects instead of strings.
+  - Drizzle no longer turns on `supportBigNumbers` on `mysql2` clients, so `BIGINT` values past `Number.MAX_SAFE_INTEGER` in `$raw` results come back as rounded numbers. Pass `supportBigNumbers: true` and `bigNumberStrings: true` when you create the `mysql2` client to get every `BIGINT` in raw results as an exact string.
+  - Typed reads (`findMany`, `create`, and the other delegate methods) are unaffected, with or without those options.
+- On MySQL, integers past `Number.MAX_SAFE_INTEGER` inside `json` columns are now parsed as numbers and lose precision, in typed reads too. The `mysql2` options above do not change this; store such values as strings inside the JSON.
+- Selected columns are no longer wrapped in casts. This fixes `select distinct ... order by <column>` on PostgreSQL and MySQL. On MySQL it also means `float` columns come back with 6 significant digits, so `1234567.5` reads as `1234570` and a `where` with a value read back can miss the row. Use `double` for values that need more precision.
+- MySQL `date` columns in `date` mode now bind the UTC calendar day of a `Date`. Before rc.6 a process outside UTC wrote and filtered by the local day, which shifted dates by one. Rows written that way keep the shifted value.
+- On `better-sqlite3`, `node-sqlite`, `bun-sqlite`, and `tursodatabase*`, integer `sql` fields without `.mapWith()` come back as `bigint`. Add `.mapWith(Number)` to your own `sql` expressions if you need numbers:
+
+```ts
+const rows = await db
+	.select({
+		id: users.id,
+		posts: sql<number>`(select count(*) from ${posts} where ${eq(posts.authorId, users.id)})`.mapWith(Number),
+	})
+	.from(users);
+```

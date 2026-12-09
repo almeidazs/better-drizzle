@@ -223,7 +223,7 @@
 		"ata-validator": "^1.30.1",
 		"better-auth": "1.7.10",
 		"commitlint": "^21.1.0",
-		"drizzle-orm": "1.0.0-rc.4",
+		"drizzle-orm": "1.0.0-rc.6",
 		"eslint": "^9.31.0",
 		"lefthook": "^2.0.0",
 		"mitata": "^1.0.34",
@@ -231,6 +231,7 @@
 		"oxfmt": "^0.68.0",
 		"oxlint": "^1.83.0",
 		"pg": "^8.22.0",
+		"postgres": "^4.3.0",
 		"tsdown": "^0.23.0",
 		"tsx": "^4.23.13",
 		"typescript": "^5.9.3",
@@ -243,7 +244,7 @@
 		"@typescript-eslint/parser": "^8",
 		"ata-validator": "^1.30.1",
 		"better-auth": "^1.7.0",
-		"drizzle-orm": ">=1.0.0-rc.4 <1.0.0-rc.5",
+		"drizzle-orm": ">=1.0.0-rc.6 <1.0.0-rc.7",
 		"eslint": "^9",
 		"typescript": "^5",
 		"zod": "^3.25.0 || ^4.0.0"
@@ -269,6 +270,6 @@
 		}
 	},
 	"engines": {
-		"node": ">=20"
+		"node": "^20.19.0 || >=22.12.0"
 	}
 }

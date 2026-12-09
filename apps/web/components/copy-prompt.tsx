@@ -9,7 +9,7 @@ import { SITE_URL } from '@/lib/seo';
 export const SETUP_PROMPT = `Set up better-drizzle in this project.
 
 1. Read ${SITE_URL}/llms.txt and follow the linked docs (append .md to any docs URL for Markdown).
-2. Check the installed drizzle-orm version. better-drizzle needs Drizzle ORM 1.x (drizzle-orm@1.0.0-rc.4) with defineRelations; on drizzle-orm 0.x, use better-drizzle 0.2.x or upgrade Drizzle first.
+2. Check the installed drizzle-orm version. better-drizzle needs Drizzle ORM 1.x (drizzle-orm@1.0.0-rc.6) with defineRelations; on drizzle-orm 0.x, use better-drizzle 0.2.x or upgrade Drizzle first.
 3. Install better-drizzle with the project's package manager.
 4. Wrap the existing Drizzle client: const db = better(drizzle({ client, relations })). Keep the schema and relations as they are.
 5. Use the typed delegates (db.<table>.findMany, create, update, upsert, paginate, transaction) for new data access, and keep raw Drizzle for queries the delegates do not cover.

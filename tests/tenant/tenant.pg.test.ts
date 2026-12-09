@@ -32,7 +32,7 @@ const DATABASE_URL = process.env.DATABASE_URL;
 const ROLE = 'better_drizzle_tenant_app';
 
 // node-postgres raw calls return the driver result.
-const rowsOf = (result: unknown) => (result as { rows: unknown[] }).rows;
+const rowsOf = (rows: unknown) => rows as Record<string, unknown>[];
 
 const ids = (rows: readonly { id: unknown }[]) =>
 	rows.map((row) => Number(row.id)).sort();

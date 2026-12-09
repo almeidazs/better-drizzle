@@ -5,9 +5,9 @@ import { Check, Copy } from 'lucide-react';
 import { useState } from 'react';
 
 const MANAGERS = {
-	npm: 'npm i better-drizzle drizzle-orm@1.0.0-rc.4',
-	pnpm: 'pnpm add better-drizzle drizzle-orm@1.0.0-rc.4',
-	bun: 'bun add better-drizzle drizzle-orm@1.0.0-rc.4',
+	npm: 'npm i better-drizzle drizzle-orm@1.0.0-rc.6',
+	pnpm: 'pnpm add better-drizzle drizzle-orm@1.0.0-rc.6',
+	bun: 'bun add better-drizzle drizzle-orm@1.0.0-rc.6',
 } as const;
 
 type Manager = keyof typeof MANAGERS;

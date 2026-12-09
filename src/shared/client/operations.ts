@@ -609,7 +609,8 @@ const compileJsonbMutation = (
 					{ path },
 				);
 			}
-			valueSql = sql`${sql.param(encoded)}::jsonb`;
+			// Bound as text: a `jsonb`-typed param is encoded again by postgres-js.
+			valueSql = sql`${sql.param(encoded)}::text::jsonb`;
 		}
 		node.value = valueSql;
 	}
