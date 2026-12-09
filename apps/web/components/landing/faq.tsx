@@ -72,7 +72,7 @@ const QUESTIONS: { question: string; answer: ReactNode }[] = [
 		answer: (
 			<>
 				better-drizzle 0.3 runs on Drizzle ORM 1.0 RC (
-				<code>drizzle-orm@1.0.0-rc.4</code>). Projects still on Drizzle
+				<code>drizzle-orm@1.0.0-rc.6</code>). Projects still on Drizzle
 				0.x can use better-drizzle 0.2.{' '}
 				<Link
 					href="/docs/guides/upgrading"
