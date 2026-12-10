@@ -88,7 +88,7 @@ await client.orders.aggregate({
 
 ### Aggregating a subset of rows
 
-`orderBy`, `take`, `skip`, and `cursor` select the rows first; the operators then run over that subset. For example, the average total of the 10 latest orders:
+`cursor` filters the matching rows, while `take` and `skip` select a page of those rows. `orderBy` determines which rows belong to the page. With neither `take` nor `skip`, the database can aggregate without sorting. For example, the average total of the 10 latest orders:
 
 ```ts tab="better-drizzle" tab-group="orm"
 const recent = await client.orders.aggregate({
@@ -114,7 +114,7 @@ const [recent] = await db
 	.from(latest);
 ```
 
-The rows are read in a subquery, and the aggregate runs over it in the same statement.
+When you use `take` or `skip`, the database reads the page in a subquery and aggregates it in the same statement.
 
 ## Counting
 
@@ -178,7 +178,7 @@ const [{ paid }] = await db
 	.where(eq(orders.status, 'paid'));
 ```
 
-Counts are always numbers, and every field can be counted, whatever its type.
+Counts are always numbers. Non-null counts work for any field. Distinct counts require a type the database can compare, such as PostgreSQL `jsonb` for JSON values.
 
 ## Result types
 
@@ -193,7 +193,8 @@ Each value is typed and decoded from the column it reads, and the types are the 
 | text, varchar, enum, uuid | not allowed | not allowed | `string` |
 | boolean, JSON, arrays | not allowed | not allowed | not allowed |
 
-- Decimal sums and averages stay strings so no digits are lost.
+- Decimal sums and averages stay strings to preserve the database result. SQLite computes with its native integer and floating-point types.
+- SQLite `blob({ mode: 'bigint' })` stores bytes. Use `numeric({ mode: 'bigint' })` for numeric aggregates within SQLite's signed 64-bit integer range.
 - The average of an integer column is a `number`.
 - Every value except `count` is `null` when no row matches, or when the field is `NULL` in every matching row.
 
@@ -297,7 +298,7 @@ A field that is not in `by` can only be filtered through an aggregate. `having: 
 
 Pass an array to sort by several keys, and `{ direction, nulls }` to place `NULL` values, as in [`findMany`](/docs/querying/reads#ordering-limit-and-offset). Sorting by a field that is not in `by` throws `INVALID_ARGS`.
 
-`take` and `skip` page the groups. They require `orderBy`, so the page is stable; without it they throw `INVALID_ARGS`.
+`take` and `skip` page the groups and require `orderBy`. The grouped fields break any remaining ties in ascending order, so consecutive pages use the same order when the data is unchanged.
 
 ```ts tab="better-drizzle" tab-group="orm"
 const topCountries = await client.orders.groupBy({
@@ -328,7 +329,7 @@ const topCountries = await db
 
 ## Prepared statements and explain
 
-`aggregate()`, `groupBy()`, and `count({ select })` return lazy reads like `findMany`, so they support [`.prepare()`](/docs/querying/prepared-statements) and [`.explain()`](/docs/querying/explain). A `param()` can stand in for values in `where`, `having`, `take`, and `skip`:
+`aggregate()`, `groupBy()`, and `count({ select })` return lazy reads like `findMany`, so they support [`.prepare()`](/docs/querying/prepared-statements) and [`.explain()`](/docs/querying/explain). A `param()` can stand in for values in `where`, `having`, `take`, and `skip`. Prepared pagination values must be non-negative safe integers. PostgreSQL also supports a single `param()` for an entire `in` or `notIn` list.
 
 ```ts tab="better-drizzle" tab-group="orm"
 import { param } from 'better-drizzle';
