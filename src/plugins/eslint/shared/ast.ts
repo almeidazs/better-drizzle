@@ -4,10 +4,12 @@ type AstNode = {
 };
 
 type BetterOperation =
+	| 'aggregate'
 	| 'cursor'
 	| 'delete'
 	| 'deleteMany'
 	| 'findMany'
+	| 'groupBy'
 	| 'paginate'
 	| 'update'
 	| 'updateMany';
@@ -38,10 +40,12 @@ type PluginBypassCall = {
 export type BetterCall = DelegateCall | RawCall | PluginBypassCall;
 
 const DELEGATE_OPERATIONS = new Set<BetterOperation>([
+	'aggregate',
 	'cursor',
 	'delete',
 	'deleteMany',
 	'findMany',
+	'groupBy',
 	'paginate',
 	'update',
 	'updateMany',
@@ -51,16 +55,22 @@ const RAW_ACTIONS = new Set(['$executeRaw', '$raw', '$rawUnsafe']);
 
 const QUERY_KEYS = new Set([
 	'after',
+	'avg',
 	'before',
+	'by',
 	'comment',
+	'count',
 	'data',
 	'deleted',
 	'first',
+	'having',
 	'include',
 	'last',
 	'limit',
 	'lock',
+	'max',
 	'meta',
+	'min',
 	'mode',
 	'orderBy',
 	'page',
@@ -68,6 +78,7 @@ const QUERY_KEYS = new Set([
 	'reason',
 	'select',
 	'skipDuplicates',
+	'sum',
 	'system',
 	'take',
 	'timeoutMs',
@@ -354,7 +365,11 @@ export const hasSensitiveSelectField = (
 		const value = unwrapExpression(candidate.value);
 		if (!key || !value) continue;
 		if (!names.includes(key)) continue;
-		if (value.type === 'Literal' && value.value === true) return key;
+		if (
+			value.type === 'Literal' &&
+			(value.value === true || value.value === 'distinct')
+		)
+			return key;
 	}
 
 	return null;

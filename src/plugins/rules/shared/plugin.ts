@@ -46,6 +46,7 @@ const ROW_READ_OPERATIONS = new Set<RulesOperation>([
 	'paginate',
 	'cursor',
 ]);
+const AGGREGATE_OPERATORS = ['count', 'sum', 'avg', 'min', 'max'] as const;
 const SENSITIVE_FIELD_NAMES = [
 	'apiKey',
 	'apiKeys',
@@ -304,7 +305,7 @@ const sensitivePath = (
 		path.push(key);
 		if (
 			SENSITIVE_FIELD_NAMES.includes(key) &&
-			(!projection || child === true)
+			(!projection || child === true || child === 'distinct')
 		)
 			return [...path];
 		const related = model?.relations[key];
@@ -328,6 +329,31 @@ const sensitivePath = (
 		if (found) return found;
 	}
 	return undefined;
+};
+
+const getAggregateSensitivePath = (context: OperationContext) => {
+	if (context.operation !== 'aggregate' && context.operation !== 'groupBy')
+		return undefined;
+	const args = asRecord(context.query);
+	if (!args) return undefined;
+	const by = typeof args.by === 'string' ? [args.by] : args.by;
+	if (Array.isArray(by))
+		for (const field of by)
+			if (SENSITIVE_FIELD_NAMES.includes(field as string))
+				return ['by', field as string];
+	for (const operator of AGGREGATE_OPERATORS) {
+		const found = sensitivePath(
+			args[operator],
+			context.modelInfo,
+			context.models,
+			[operator],
+			true,
+		);
+		if (found) return found;
+	}
+	return sensitivePath(args.having, context.modelInfo, context.models, [
+		'having',
+	]);
 };
 
 const getSensitiveAccessPath = (context: OperationContext) => {
@@ -355,6 +381,7 @@ const getSensitiveAccessPath = (context: OperationContext) => {
 			false,
 			true,
 		) ??
+		getAggregateSensitivePath(context) ??
 		sensitivePath(context.where, context.modelInfo, context.models, [
 			'where',
 		]) ??
@@ -743,6 +770,79 @@ const evaluators: Partial<Record<RuleKey, RuleEvaluator>> = {
 			'noInvalidLockCombination',
 			'skipLocked and noWait cannot be used together.',
 			['lock'],
+		);
+	},
+	requireWhereForAggregate(context, options, emit) {
+		const rule = normalizeRule(options.requireWhereForAggregate);
+		if (
+			(context.operation !== 'aggregate' &&
+				context.operation !== 'groupBy') ||
+			!matchesModelScope(context, rule.options)
+		)
+			return;
+		emitIf(
+			context.where === undefined,
+			context,
+			emit,
+			rule.level,
+			'requireWhereForAggregate',
+			`${context.operation} requires a where clause.`,
+			['where'],
+		);
+	},
+	requireLimitForGroupBy(context, options, emit) {
+		const rule = normalizeRule(options.requireLimitForGroupBy);
+		if (
+			context.operation !== 'groupBy' ||
+			!matchesModelScope(context, rule.options)
+		)
+			return;
+		emitIf(
+			getLimit(context) === undefined,
+			context,
+			emit,
+			rule.level,
+			'requireLimitForGroupBy',
+			'groupBy requires an explicit take.',
+			['take'],
+		);
+	},
+	maxGroupByLimit(context, options, emit) {
+		const rule = normalizeRule(options.maxGroupByLimit);
+		if (
+			context.operation !== 'groupBy' ||
+			!matchesModelScope(context, rule.options)
+		)
+			return;
+		const limit = getLimit(context);
+		if (limit === undefined) return;
+		emitIf(
+			limit > rule.options.value,
+			context,
+			emit,
+			rule.level,
+			'maxGroupByLimit',
+			`The requested groupBy take ${limit} exceeds the maximum ${rule.options.value}.`,
+			['take'],
+		);
+	},
+	requireOrderByForGroupByLimit(context, options, emit) {
+		const rule = normalizeRule(options.requireOrderByForGroupByLimit);
+		if (
+			context.operation !== 'groupBy' ||
+			!matchesModelScope(context, rule.options)
+		)
+			return;
+		emitIf(
+			(getLimit(context) !== undefined ||
+				asRecord(context.query)?.skip !== undefined) &&
+				!hasOrderBy(context.orderBy),
+			context,
+			emit,
+			rule.level,
+			'requireOrderByForGroupByLimit',
+			'groupBy with take or skip requires orderBy.',
+			['orderBy'],
 		);
 	},
 	requireOrderByForSkipLocked(context, options, emit) {

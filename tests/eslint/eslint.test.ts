@@ -452,4 +452,270 @@ client.users.findMany({ ...shared, where: { active: true } });
 			},
 		],
 	});
+
+	tester.run('max-limit with groupBy', plugin.rules['max-limit'], {
+		invalid: [
+			{
+				code: `
+const client = {} as any;
+client.orders.groupBy({ by: ['country'], count: true, orderBy: { country: 'asc' }, take: 20 });
+`,
+				errors: [
+					{
+						message:
+							'The requested limit 20 exceeds the maximum 10.',
+					},
+				],
+				options: [{ applyTo: ['groupBy'], value: 10 }],
+			},
+		],
+		valid: [
+			{
+				code: `
+const client = {} as any;
+client.orders.groupBy({ by: ['country'], count: true, orderBy: { country: 'asc' }, take: 20 });
+`,
+				options: [{ value: 10 }],
+			},
+			{
+				code: `
+const client = {} as any;
+client.orders.groupBy({ by: ['country'], count: true, orderBy: { country: 'asc' }, take: 10 });
+`,
+				options: [{ applyTo: ['groupBy'], value: 10 }],
+			},
+		],
+	});
+
+	tester.run(
+		'require-explicit-limit with groupBy',
+		plugin.rules['require-explicit-limit'],
+		{
+			invalid: [
+				{
+					code: `
+const client = {} as any;
+client.orders.groupBy({ by: ['country'], count: true });
+`,
+					errors: [
+						{
+							message:
+								'This operation requires an explicit limit.',
+						},
+					],
+					options: [{ operations: ['groupBy'] }],
+				},
+			],
+			valid: [
+				{
+					code: `
+const client = {} as any;
+client.orders.groupBy({ by: ['country'], count: true });
+`,
+				},
+				{
+					code: `
+const client = {} as any;
+client.orders.groupBy({ by: ['country'], count: true, orderBy: { country: 'asc' }, take: 5 });
+client.orders.aggregate({ count: true });
+`,
+					options: [{ operations: ['groupBy'] }],
+				},
+				{
+					code: `
+const groups = _.groupBy(orders, (order) => order.country);
+const other = Object.groupBy(orders, (order) => order.country);
+const nested = lodash.fp.groupBy(orders, 'country');
+`,
+					options: [{ operations: ['groupBy'] }],
+				},
+			],
+		},
+	);
+
+	tester.run(
+		'require-order-by-for-limit with groupBy',
+		plugin.rules['require-order-by-for-limit'],
+		{
+			invalid: [
+				{
+					code: `
+const client = {} as any;
+client.orders.groupBy({ by: ['country'], count: true, take: 5 });
+`,
+					errors: [
+						{
+							message:
+								'Using limit without orderBy is not allowed.',
+						},
+					],
+				},
+			],
+			valid: [
+				{
+					code: `
+const client = {} as any;
+client.orders.groupBy({ by: ['country'], count: true, orderBy: { count: 'desc' }, take: 5 });
+client.orders.groupBy({ by: ['country'], count: true });
+`,
+				},
+			],
+		},
+	);
+
+	tester.run(
+		'no-empty-where with aggregates',
+		plugin.rules['no-empty-where'],
+		{
+			invalid: [
+				{
+					code: `
+const client = {} as any;
+client.orders.aggregate({ count: true });
+`,
+					errors: [{ message: 'The where clause is empty.' }],
+					options: [{ operations: ['aggregate', 'groupBy'] }],
+				},
+				{
+					code: `
+const client = {} as any;
+client.orders.groupBy({ by: ['country'], count: true, where: {} });
+`,
+					errors: [{ message: 'The where clause is empty.' }],
+					options: [{ operations: ['aggregate', 'groupBy'] }],
+				},
+			],
+			valid: [
+				{
+					code: `
+const client = {} as any;
+client.orders.aggregate({ count: true });
+client.orders.groupBy({ by: ['country'], count: true });
+`,
+				},
+				{
+					code: `
+const client = {} as any;
+client.orders.aggregate({ count: true, where: { status: 'paid' } });
+client.orders.groupBy({ by: ['country'], count: true, where: { status: 'paid' } });
+`,
+					options: [{ operations: ['aggregate', 'groupBy'] }],
+				},
+			],
+		},
+	);
+
+	tester.run(
+		'no-sensitive-select with aggregates',
+		plugin.rules['no-sensitive-select'],
+		{
+			invalid: [
+				{
+					code: `
+const client = {} as any;
+client.users.aggregate({ max: { password: true } });
+`,
+					errors: [
+						{
+							message:
+								'Selecting sensitive field "password" is not allowed.',
+						},
+					],
+				},
+				{
+					code: `
+const client = {} as any;
+client.users.groupBy({ by: ['name', 'token'], count: true });
+`,
+					errors: [
+						{
+							message:
+								'Selecting sensitive field "token" is not allowed.',
+						},
+					],
+				},
+				{
+					code: `
+const client = {} as any;
+client.users.groupBy({ by: 'secret', count: { apiKey: 'distinct' } });
+`,
+					errors: [
+						{
+							message:
+								'Selecting sensitive field "apiKey" is not allowed.',
+						},
+					],
+				},
+			],
+			valid: [
+				{
+					code: `
+const client = {} as any;
+client.users.aggregate({ count: true, max: { age: true } });
+client.users.groupBy({ by: ['name'], min: { age: true }, count: { all: true } });
+`,
+				},
+				{
+					code: `
+const client = {} as any;
+client.users.aggregate({ max: { password: true }, withSensitive: true });
+`,
+					options: [{ allowWithSensitive: true }],
+				},
+			],
+		},
+	);
+
+	tester.run(
+		'require-query-comment with aggregates',
+		plugin.rules['require-query-comment'],
+		{
+			invalid: [
+				{
+					code: `
+const client = {} as any;
+client.orders.groupBy({ by: ['country'], count: true });
+`,
+					errors: [{ message: 'Queries require a comment.' }],
+				},
+				{
+					code: `
+const client = {} as any;
+client.orders.aggregate({ count: true });
+`,
+					errors: [{ message: 'Queries require a comment.' }],
+				},
+			],
+			valid: [
+				{
+					code: `
+const client = {} as any;
+client.orders.groupBy({ by: ['country'], count: true, comment: 'orders.by-country' });
+`,
+				},
+			],
+		},
+	);
+
+	tester.run(
+		'no-plugin-bypass-without-reason with groupBy',
+		plugin.rules['no-plugin-bypass-without-reason'],
+		{
+			invalid: [
+				{
+					code: `
+const client = {} as any;
+client.orders.$withoutPlugins().groupBy({ by: ['country'], count: true });
+`,
+					errors: [
+						{
+							message:
+								'Using $withoutPlugins() requires a reason.',
+						},
+					],
+				},
+			],
+			valid: [],
+		},
+	);
 });

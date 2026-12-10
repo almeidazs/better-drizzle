@@ -1,12 +1,40 @@
 import {
 	getBooleanProperty,
 	getObjectProperty,
+	getStaticString,
 	getStringProperty,
 	hasSensitiveSelectField,
 	parseBetterCall,
 } from '../shared/ast';
 import { SENSITIVE_FIELD_NAMES } from '../shared/names';
 import { createRule } from '../shared/rule';
+
+const AGGREGATE_OPERATORS = ['count', 'sum', 'avg', 'min', 'max'];
+
+const findSensitiveField = (query: unknown) => {
+	const field = hasSensitiveSelectField(
+		getObjectProperty(query, 'select'),
+		SENSITIVE_FIELD_NAMES,
+	);
+	if (field) return field;
+	for (const operator of AGGREGATE_OPERATORS) {
+		const found = hasSensitiveSelectField(
+			getObjectProperty(query, operator),
+			SENSITIVE_FIELD_NAMES,
+		);
+		if (found) return found;
+	}
+	const by = getObjectProperty(query, 'by');
+	const names =
+		by?.type === 'ArrayExpression' && Array.isArray(by.elements)
+			? by.elements
+			: [by];
+	for (const element of names) {
+		const name = getStaticString(element);
+		if (name && SENSITIVE_FIELD_NAMES.includes(name as never)) return name;
+	}
+	return null;
+};
 
 export const noSensitiveSelect = createRule({
 	create(context) {
@@ -21,11 +49,7 @@ export const noSensitiveSelect = createRule({
 			CallExpression(node) {
 				const call = parseBetterCall(node);
 				if (call?.kind !== 'delegate') return;
-				const select = getObjectProperty(call.query, 'select');
-				const field = hasSensitiveSelectField(
-					select,
-					SENSITIVE_FIELD_NAMES,
-				);
+				const field = findSensitiveField(call.query);
 				if (!field) return;
 				const withSensitiveArg =
 					options?.withSensitiveArg ?? 'withSensitive';
@@ -59,9 +83,7 @@ export const requireExplicitSensitiveAccessReason = createRule({
 			CallExpression(node) {
 				const call = parseBetterCall(node);
 				if (call?.kind !== 'delegate') return;
-				const select = getObjectProperty(call.query, 'select');
-				if (!hasSensitiveSelectField(select, SENSITIVE_FIELD_NAMES))
-					return;
+				if (!findSensitiveField(call.query)) return;
 				const withSensitiveArg =
 					options?.withSensitiveArg ?? 'withSensitive';
 				if (getBooleanProperty(call.query, withSensitiveArg) !== true)

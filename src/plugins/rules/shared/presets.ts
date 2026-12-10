@@ -43,6 +43,11 @@ export function safe<
 				applyTo: ['findMany', 'paginate', 'cursor'],
 			},
 			requireOrderByForCursor: 'error',
+			maxGroupByLimit: {
+				level: 'warn',
+				value: 1000,
+			},
+			requireOrderByForGroupByLimit: 'error',
 			requireTransactionForLock: 'warn',
 			noLockWithInclude: 'error',
 			noInvalidLockCombination: 'error',
@@ -134,7 +139,6 @@ export function recommended<
 				requireUniqueWhereForConnect: 'error',
 				requireUniqueWhereForConnectOrCreate: 'error',
 				noAmbiguousNestedRelation: 'error',
-				requireOrderByForGroupByLimit: 'warn',
 				noDynamicPreparedShape: 'error',
 				noPreparedNameConflict: 'error',
 				requireTimeoutForLongRunningOperation: {
