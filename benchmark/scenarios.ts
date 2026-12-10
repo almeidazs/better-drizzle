@@ -3,6 +3,7 @@ import {
 	and,
 	asc,
 	count,
+	countDistinct,
 	desc,
 	eq,
 	getTableColumns,
@@ -273,6 +274,20 @@ export const betterActiveCount = async (context: BenchmarkContext) =>
 		},
 	});
 
+export const rawCountSelect = async (context: BenchmarkContext) =>
+	(
+		await context.raw
+			.select({ all: count(), userId: countDistinct(posts.userId) })
+			.from(posts)
+			.where(eq(posts.published, true))
+	)[0];
+
+export const betterCountSelect = async (context: BenchmarkContext) =>
+	betterClient(context).posts.count({
+		select: { all: true, userId: 'distinct' },
+		where: { published: true },
+	});
+
 /**
  * Raw Drizzle: aggregate - count, sum, average, and maximum score of the
  * published posts in one row, numbers decoded like better-drizzle does.
@@ -315,7 +330,7 @@ export const rawGroupBy = async (context: BenchmarkContext) => {
 		.where(eq(posts.published, true))
 		.groupBy(posts.userId)
 		.having(gte(count(), 2))
-		.orderBy(desc(total))
+		.orderBy(desc(total), asc(posts.userId))
 		.limit(10);
 };
 
@@ -324,7 +339,7 @@ export const betterGroupBy = async (context: BenchmarkContext) =>
 		by: ['userId'],
 		count: true,
 		having: { count: { gte: 2 } },
-		orderBy: { sum: { score: 'desc' } },
+		orderBy: [{ sum: { score: 'desc' } }, { userId: 'asc' }],
 		sum: { score: true },
 		take: 10,
 		where: { published: true },

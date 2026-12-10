@@ -5,6 +5,7 @@ import { bench, do_not_optimize, group, run, summary } from 'mitata';
 
 import {
 	betterActiveCount,
+	betterCountSelect,
 	betterAggregate,
 	betterAtomicUpdateAndLoad,
 	betterComplexJoinEquivalent,
@@ -27,6 +28,7 @@ import {
 	createBetterPreparedScenarios,
 	createRawPreparedScenarios,
 	rawActiveCount,
+	rawCountSelect,
 	rawAggregate,
 	rawAtomicUpdateAndLoad,
 	rawComplexRelationFilter,
@@ -440,6 +442,11 @@ const readPairs = (raw: BenchmarkContext, better: BenchmarkContext) => {
 			betterExtended.nestedRelationPage,
 		],
 		['count', () => rawActiveCount(raw), () => betterActiveCount(better)],
+		[
+			'count select',
+			() => rawCountSelect(raw),
+			() => betterCountSelect(better),
+		],
 		['aggregate', () => rawAggregate(raw), () => betterAggregate(better)],
 		['groupBy', () => rawGroupBy(raw), () => betterGroupBy(better)],
 		['exists', () => rawExists(raw), () => betterExists(better)],
