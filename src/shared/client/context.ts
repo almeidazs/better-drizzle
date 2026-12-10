@@ -58,6 +58,7 @@ const createPluginBuckets = () => {
 	});
 
 	return {
+		aggregate: createBucket(),
 		count: createBucket(),
 		create: createBucket(),
 		createMany: createBucket(),
@@ -69,6 +70,7 @@ const createPluginBuckets = () => {
 		findOne: createBucket(),
 		findUnique: createBucket(),
 		cursor: createBucket(),
+		groupBy: createBucket(),
 		paginate: createBucket(),
 		update: createBucket(),
 		updateEach: createBucket(),

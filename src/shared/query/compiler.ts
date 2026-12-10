@@ -301,7 +301,7 @@ const compilePattern = (
 	return mode === 'endsWith' ? condition : sql`${condition} escape '!'`;
 };
 
-const compileScalarFilter = (
+export const compileScalarFilter = (
 	column: AnyColumn,
 	value: unknown,
 	dialect: string | undefined,
@@ -1627,7 +1627,7 @@ export const compileOrderBy = <Schema extends AnySchema, Meta>(
 	}
 };
 
-const pushOrder = (
+export const pushOrder = (
 	clauses: SQL[],
 	dialect: string | undefined,
 	expression: SQLWrapper | AnyColumn,

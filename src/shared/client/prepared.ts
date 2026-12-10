@@ -17,6 +17,7 @@ import {
 	buildCursorPaginationQuery,
 	getPlaceholderName,
 } from '../query';
+import { buildAggregatePlan } from './aggregate';
 import { getTableRuntime } from './context';
 import {
 	buildCursorPage,
@@ -34,7 +35,9 @@ type Rows = Record<string, unknown>[];
 type Run = (values: Values) => Promise<unknown>;
 
 export type PreparedReadKind =
+	| 'aggregate'
 	| 'count'
+	| 'groupBy'
 	| 'cursor'
 	| 'exists'
 	| 'findFirst'
@@ -549,6 +552,26 @@ export const prepareRead = <Schema extends AnySchema, Meta>(
 				check,
 			),
 		};
+	if (
+		kind === 'aggregate' ||
+		kind === 'groupBy' ||
+		(kind === 'count' && args.select !== undefined)
+	) {
+		const plan = buildAggregatePlan(context, tableName, kind, args);
+		const exec = prepareQuery(
+			context as RuntimeContext<AnySchema, unknown>,
+			plan.query,
+			name,
+		);
+		return {
+			check,
+			names,
+			run: async (values) => {
+				check(values);
+				return plan.finish(await exec(values));
+			},
+		};
+	}
 	if (kind === 'count') {
 		const count = prepareCount(context, tableName, args, name);
 		return {

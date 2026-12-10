@@ -273,6 +273,63 @@ export const betterActiveCount = async (context: BenchmarkContext) =>
 		},
 	});
 
+/**
+ * Raw Drizzle: aggregate - count, sum, average, and maximum score of the
+ * published posts in one row, numbers decoded like better-drizzle does.
+ */
+export const rawAggregate = async (context: BenchmarkContext) =>
+	(
+		await context.raw
+			.select({
+				avg: { score: sql`avg(${posts.score})`.mapWith(Number) },
+				count: count(),
+				max: { score: sql`max(${posts.score})`.mapWith(posts.score) },
+				sum: { score: sql`sum(${posts.score})`.mapWith(Number) },
+			})
+			.from(posts)
+			.where(eq(posts.published, true))
+	)[0];
+
+export const betterAggregate = async (context: BenchmarkContext) =>
+	betterClient(context).posts.aggregate({
+		avg: { score: true },
+		count: true,
+		max: { score: true },
+		sum: { score: true },
+		where: { published: true },
+	});
+
+/**
+ * Raw Drizzle: groupBy - published posts per author with two or more posts,
+ * sorted by total score, top 10.
+ */
+export const rawGroupBy = async (context: BenchmarkContext) => {
+	const total = sql`sum(${posts.score})`.mapWith(Number);
+	return context.raw
+		.select({
+			count: count(),
+			sum: { score: total },
+			userId: posts.userId,
+		})
+		.from(posts)
+		.where(eq(posts.published, true))
+		.groupBy(posts.userId)
+		.having(gte(count(), 2))
+		.orderBy(desc(total))
+		.limit(10);
+};
+
+export const betterGroupBy = async (context: BenchmarkContext) =>
+	betterClient(context).posts.groupBy({
+		by: ['userId'],
+		count: true,
+		having: { count: { gte: 2 } },
+		orderBy: { sum: { score: 'desc' } },
+		sum: { score: true },
+		take: 10,
+		where: { published: true },
+	});
+
 export const rawExists = async (context: BenchmarkContext) => {
 	const rows = await context.raw
 		.select({ id: users.id })

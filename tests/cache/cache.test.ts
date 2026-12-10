@@ -54,6 +54,46 @@ describe('better-drizzle/cache options and failures', () => {
 		expect(await count(read)).toBe(1);
 	});
 
+	test('caches aggregate, groupBy, and count({ select }) until a write', async () => {
+		const memory = createMemoryStore();
+		const { client, count } = createClient(memory.store);
+		const reads = [
+			() =>
+				client.users.aggregate({
+					cache: true,
+					count: true,
+					max: { id: true },
+				}),
+			() =>
+				client.users.groupBy({
+					by: ['tenantId'],
+					cache: true,
+					count: true,
+				}),
+			() => client.users.count({ cache: true, select: { all: true } }),
+			() =>
+				client.users.aggregate({
+					cache: true,
+					count: true,
+					where: { id: 50 },
+				}),
+		];
+
+		for (const read of reads) expect(await count(read)).toBe(1);
+		for (const read of reads) expect(await count(read)).toBe(0);
+		await client.users.create({
+			data: { id: 50, name: 'New', tenantId: 9 },
+		});
+		for (const read of reads) expect(await count(read)).toBe(1);
+		expect(
+			await client.users.aggregate({
+				cache: true,
+				count: true,
+				where: { id: 50 },
+			}),
+		).toEqual({ count: 1 });
+	});
+
 	test('uses ttl, negativeTtl, and per-call ttl in seconds', async () => {
 		const memory = createMemoryStore();
 		const { client } = createClient(memory.store, { ttl: '5m' });

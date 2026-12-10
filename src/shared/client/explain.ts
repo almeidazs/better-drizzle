@@ -20,6 +20,7 @@ import {
 	buildCursorPaginationQuery,
 	buildOffsetPaginationQuery,
 } from '../query';
+import { buildAggregatePlan } from './aggregate';
 import {
 	buildFastCursorQuery,
 	buildExistsQuery,
@@ -348,7 +349,38 @@ const buildQueryList = async <
 					),
 				},
 			] satisfies ExplainableQuery[];
+		case 'aggregate':
+		case 'groupBy':
+			return [
+				{
+					key: 'data',
+					query: asExplainableSql(
+						buildAggregatePlan(
+							context,
+							tableName,
+							operation,
+							(args ?? {}) as Record<string, unknown>,
+						).query,
+					),
+				},
+			] satisfies ExplainableQuery[];
 		case 'count': {
+			if (
+				(args as { select?: unknown } | undefined)?.select !== undefined
+			)
+				return [
+					{
+						key: 'count',
+						query: asExplainableSql(
+							buildAggregatePlan(
+								context,
+								tableName,
+								'count',
+								args as Record<string, unknown>,
+							).query,
+						),
+					},
+				] satisfies ExplainableQuery[];
 			const countArgs = args as {
 				cursor?: CursorArgs<
 					Schema,

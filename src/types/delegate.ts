@@ -1639,7 +1639,102 @@ export type BetterDrizzleModelDelegate<
 						>
 					>
 			>,
-	): PreparableRead<number, Meta, Args>;
+	): PreparableRead<import('./aggregate').CountResultFor<Args>, Meta, Args>;
+	/**
+	 * Aggregates the matching rows: `count`, `sum`, `avg`, `min`, and `max`.
+	 * `orderBy`, `take`, `skip`, and `cursor` narrow the rows first.
+	 *
+	 * @example
+	 * ```ts
+	 * const stats = await db.orders.aggregate({
+	 *   where: { status: 'paid' },
+	 *   count: true,
+	 *   sum: { total: true },
+	 *   avg: { total: true },
+	 * });
+	 * // { count: 120, sum: { total: '15430.50' }, avg: { total: '128.59' } }
+	 * ```
+	 */
+	aggregate<
+		Args extends OperationArgsWithPlugins<
+			import('./aggregate').AggregateArgs<Schema, Name, Meta>,
+			Plugins,
+			'aggregate'
+		>,
+	>(
+		args?: Args &
+			NoInfer<
+				OperationArgsWithPlugins<
+					import('./aggregate').AggregateArgs<Schema, Name, Meta>,
+					Plugins,
+					'aggregate'
+				> &
+					ArgsCheck<
+						Args,
+						OperationArgsWithPlugins<
+							import('./aggregate').AggregateArgs<
+								Schema,
+								Name,
+								Meta
+							>,
+							Plugins,
+							'aggregate'
+						>
+					>
+			>,
+	): PreparableRead<
+		import('./aggregate').AggregateResult<Schema, Name, Args>,
+		Meta,
+		Args
+	>;
+	/**
+	 * Groups the matching rows by one or more fields and aggregates each
+	 * group. `having` filters groups; `take` and `skip` require `orderBy`.
+	 *
+	 * @example
+	 * ```ts
+	 * const byCountry = await db.orders.groupBy({
+	 *   by: ['country'],
+	 *   count: true,
+	 *   sum: { total: true },
+	 *   having: { total: { sum: { gt: 1000 } } },
+	 *   orderBy: { sum: { total: 'desc' } },
+	 * });
+	 * // [{ country: 'BR', count: 80, sum: { total: '10200.00' } }, ...]
+	 * ```
+	 */
+	groupBy<
+		Args extends OperationArgsWithPlugins<
+			import('./aggregate').GroupByArgs<Schema, Name, Meta>,
+			Plugins,
+			'groupBy'
+		>,
+	>(
+		args: Args &
+			NoInfer<
+				OperationArgsWithPlugins<
+					import('./aggregate').GroupByArgs<Schema, Name, Meta>,
+					Plugins,
+					'groupBy'
+				> &
+					ArgsCheck<
+						Args,
+						OperationArgsWithPlugins<
+							import('./aggregate').GroupByArgs<
+								Schema,
+								Name,
+								Meta
+							>,
+							Plugins,
+							'groupBy'
+						>
+					>
+			>,
+	): PreparableRead<
+		import('./aggregate').GroupByResult<Schema, Name, Args>[],
+		Meta,
+		Args
+	>;
 	/**
 	 * Returns `true` when at least one matching row exists.
 	 *

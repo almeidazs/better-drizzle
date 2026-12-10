@@ -8,6 +8,7 @@ import type {
 	InsertModelFor,
 	TableKey,
 } from '.';
+import type { AggregateArgs, GroupByArgs } from './aggregate';
 import type {
 	BatchResult,
 	BetterDrizzleClient,
@@ -257,6 +258,7 @@ export type ModelRegistry<Schema extends AnySchema = AnySchema> = Record<
  * types in {@link PluginOperationInput}.
  */
 export type PluginHookKind =
+	| 'aggregate'
 	| 'count'
 	| 'create'
 	| 'createMany'
@@ -268,6 +270,7 @@ export type PluginHookKind =
 	| 'findOne'
 	| 'findUnique'
 	| 'cursor'
+	| 'groupBy'
 	| 'paginate'
 	| 'update'
 	| 'updateEach'
@@ -300,6 +303,8 @@ type PluginOperationArgsMap<
 	Meta,
 	OperationArgs extends Partial<PluginOperationArgsExtensionMap>,
 > = {
+	aggregate: AggregateArgs<Schema, Name, Meta> &
+		OperationArgsForKind<OperationArgs, 'aggregate'>;
 	count: CountArgs<Schema, Name, Meta> &
 		OperationArgsForKind<OperationArgs, 'count'>;
 	create: CreateArgs<Schema, Name, Meta> &
@@ -322,6 +327,8 @@ type PluginOperationArgsMap<
 		OperationArgsForKind<OperationArgs, 'findUnique'>;
 	cursor: CursorArgs<Schema, Name, Meta> &
 		OperationArgsForKind<OperationArgs, 'cursor'>;
+	groupBy: GroupByArgs<Schema, Name, Meta> &
+		OperationArgsForKind<OperationArgs, 'groupBy'>;
 	paginate: PaginationArgs<Schema, Name, Meta> &
 		OperationArgsForKind<OperationArgs, 'paginate'>;
 	update: UpdateArgs<Schema, Name, Meta> &
@@ -341,7 +348,8 @@ type PluginOperationResultMap<
 	_Name extends TableKey<Schema>,
 	_Meta,
 > = {
-	count: number;
+	aggregate: Record<string, unknown>;
+	count: number | Record<string, number>;
 	create: unknown;
 	createMany: BatchResult<unknown>;
 	delete: unknown;
@@ -352,6 +360,7 @@ type PluginOperationResultMap<
 	findOne: unknown;
 	findUnique: unknown;
 	cursor: unknown;
+	groupBy: Record<string, unknown>[];
 	paginate: unknown;
 	update: unknown;
 	updateEach: BatchResult<unknown>;
@@ -818,6 +827,7 @@ export type PluginHooks<
 			Meta,
 			State,
 			OperationArgs,
+			| 'aggregate'
 			| 'count'
 			| 'exists'
 			| 'findFirst'
@@ -825,6 +835,7 @@ export type PluginHooks<
 			| 'findOne'
 			| 'findUnique'
 			| 'cursor'
+			| 'groupBy'
 			| 'paginate'
 		>,
 	): unknown;
@@ -912,6 +923,7 @@ export type PluginHooks<
 			Meta,
 			State,
 			OperationArgs,
+			| 'aggregate'
 			| 'count'
 			| 'exists'
 			| 'findFirst'
@@ -919,10 +931,12 @@ export type PluginHooks<
 			| 'findOne'
 			| 'findUnique'
 			| 'cursor'
+			| 'groupBy'
 			| 'paginate'
 		>,
 	):
 		| PluginOperationResultMap<Schema, BetterTableKey<Schema>, Meta>[
+				| 'aggregate'
 				| 'count'
 				| 'exists'
 				| 'findFirst'
@@ -930,6 +944,7 @@ export type PluginHooks<
 				| 'findOne'
 				| 'findUnique'
 				| 'cursor'
+				| 'groupBy'
 				| 'paginate']
 		| undefined;
 	beforeTransaction?(
