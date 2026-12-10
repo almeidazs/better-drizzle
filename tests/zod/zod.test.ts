@@ -1579,6 +1579,7 @@ describe('better-drizzle/zod - aggregate schemas', () => {
 			{ count: { in: [1, 2], not: { equals: 2 } } },
 			{ region: 'north' },
 			{ region: { in: ['north', 'south'] } },
+			{ region: { in: ['north', 'south'], count: { gt: 1 } } },
 			{ qty: { sum: { gt: 100 } } },
 			{ total: { avg: { lte: '12.50' }, sum: { gt: 1 } } },
 			{ paidAt: { max: { gt: new Date(0) }, min: null } },

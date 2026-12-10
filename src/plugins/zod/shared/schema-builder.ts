@@ -2,6 +2,10 @@ import type { AnySchema, BetterTableKey, TableKey } from 'better-drizzle';
 import type { AnyColumn, Table } from 'drizzle-orm';
 import { z } from 'zod';
 
+import {
+	isNumericColumn,
+	isOrderedColumn,
+} from '../../../shared/query/aggregate-columns';
 import { isBinaryUuid } from '../../uuid/shared/binary';
 import type { ZodPluginBehavior, ZodPluginOptions } from '../types';
 
@@ -119,44 +123,6 @@ const baseBooleanSchema = (behavior: ZodPluginBehavior | undefined) =>
 
 const getArrayDimensions = (column: AnyColumn | undefined) =>
 	(column as { dimensions?: number } | undefined)?.dimensions ?? 0;
-
-const NUMERIC_STRING_TYPES = new Set([
-	'int64',
-	'numeric',
-	'uint64',
-	'unumeric',
-]);
-const ORDERED_STRING_TYPES = new Set([
-	'date',
-	'datetime',
-	'enum',
-	'time',
-	'timestamp',
-	'uuid',
-]);
-
-/** Whether `sum` and `avg` apply: numbers, bigints, and exact decimals. */
-const isNumericColumn = (column: AnyColumn) => {
-	if (getArrayDimensions(column) > 0) return false;
-	const [type, constraint] = column.dataType.split(' ');
-	return (
-		type === 'number' ||
-		type === 'bigint' ||
-		(type === 'string' && NUMERIC_STRING_TYPES.has(constraint ?? ''))
-	);
-};
-
-/** Whether `min` and `max` apply: numeric, date, and plain or ordered text. */
-const isOrderedColumn = (column: AnyColumn) => {
-	if (getArrayDimensions(column) > 0) return false;
-	if (isNumericColumn(column)) return true;
-	const [type, constraint] = column.dataType.split(' ');
-	if (type === 'object') return constraint === 'date';
-	return (
-		type === 'string' &&
-		(constraint === undefined || ORDERED_STRING_TYPES.has(constraint))
-	);
-};
 
 const baseColumnSchema = (
 	column: AnyColumn,
@@ -1063,7 +1029,9 @@ export const createHavingSchema = (
 	shape.OR = z.union([self, z.array(self)]).optional();
 	shape.count = number.optional();
 
-	for (const key of getGroupableKeys(entry)) {
+	for (const key of getAggregateKeys(entry)) {
+		if (key === 'count' || key === 'AND' || key === 'OR' || key === 'NOT')
+			continue;
 		const column = entry.columns[key] as AnyColumn;
 		const columnSchema = entry.schemas.select.shape[key] as z.ZodTypeAny;
 		const unwrapped =
@@ -1093,14 +1061,52 @@ export const createHavingSchema = (
 			behavior,
 		);
 
-		// A where filter would strip or coerce an aggregate key it does not
-		// know, so an object that names an operator never reaches it.
-		shape[key] = z
-			.union([
-				z.custom(isAggregateFilter).pipe(aggregates),
-				z.custom((filter) => !isAggregateFilter(filter)).pipe(scalar),
-			])
-			.optional();
+		// Validate each part with its own schema when an object mixes grouped
+		// field comparisons with comparisons on aggregates of that field.
+		const havingAggregates = z
+			.custom<Record<string, unknown>>(isAggregateFilter)
+			.transform(
+				(
+					input,
+				): {
+					aggregate: Record<string, unknown>;
+					grouped?: unknown;
+				} => {
+					const aggregate: Record<string, unknown> =
+						Object.create(null);
+					let grouped: Record<string, unknown> | undefined;
+					for (const name of Object.keys(input))
+						if (
+							(AGGREGATE_OPERATORS as readonly string[]).includes(
+								name,
+							)
+						)
+							aggregate[name] = input[name];
+						else
+							(grouped ??= Object.create(null) as Record<
+								string,
+								unknown
+							>)[name] = input[name];
+					return { aggregate, grouped };
+				},
+			)
+			.pipe(
+				z.object({ aggregate: aggregates, grouped: scalar.optional() }),
+			)
+			.transform(({ aggregate, grouped }) => ({
+				...(grouped as object),
+				...aggregate,
+			}));
+		shape[key] = (
+			(AGGREGATE_OPERATORS as readonly string[]).includes(key)
+				? aggregates
+				: z.union([
+						havingAggregates,
+						z
+							.custom((filter) => !isAggregateFilter(filter))
+							.pipe(scalar),
+					])
+		).optional();
 	}
 
 	const having = applyUnknownKeys(z.object(shape), behavior);

@@ -1,6 +1,9 @@
 import type { AnyColumn } from 'drizzle-orm';
 
-import { isNumericColumn, isOrderedColumn } from './column';
+import {
+	isNumericColumn,
+	isOrderedColumn,
+} from '../../../shared/query/aggregate-columns';
 import {
 	createCursorSchema,
 	createExistsArgsSchema,
@@ -66,7 +69,8 @@ export const createCountSelectionSchema = (
 	columns: Record<string, AnyColumn>,
 ): JsonSchema => {
 	const properties: Record<string, JsonSchema> = { all: { type: 'boolean' } };
-	for (const key of Object.keys(columns)) properties[key] = COUNT_VALUE;
+	for (const key of Object.keys(columns))
+		if (key !== 'all') properties[key] = COUNT_VALUE;
 	return { additionalProperties: false, properties, type: 'object' };
 };
 
@@ -158,6 +162,7 @@ const aggregateFilterDefinitions = (
 const havingDefinitions = (
 	columns: Record<string, AnyColumn>,
 	clauseProperties: Record<string, JsonSchema>,
+	whereDefs: Record<string, JsonSchema>,
 ): { defs: Record<string, JsonSchema>; ref: string } => {
 	const self = { $ref: '#/$defs/having' };
 	const properties: Record<string, JsonSchema> = {
@@ -167,7 +172,9 @@ const havingDefinitions = (
 		count: { $ref: '#/$defs/havingCount' },
 	};
 
-	for (const key of groupableKeys(columns)) {
+	for (const key of Object.keys(columns)) {
+		if (key === 'count' || key === 'AND' || key === 'OR' || key === 'NOT')
+			continue;
 		const column = columns[key] as AnyColumn;
 		const aggregates: Record<string, JsonSchema> = {
 			count: { $ref: '#/$defs/havingCount' },
@@ -180,12 +187,26 @@ const havingDefinitions = (
 			aggregates.min = { $ref: '#/$defs/havingOrdered' };
 			aggregates.max = { $ref: '#/$defs/havingOrdered' };
 		}
+		if ((OPERATORS as readonly string[]).includes(key)) {
+			properties[key] = {
+				additionalProperties: false,
+				properties: aggregates,
+				type: 'object',
+			};
+			continue;
+		}
 		properties[key] = {
 			anyOf: [
 				clauseProperties[key] as JsonSchema,
 				{
 					additionalProperties: false,
-					properties: aggregates,
+					properties: {
+						...(whereDefs[`filter_${key}`]?.properties as Record<
+							string,
+							JsonSchema
+						>),
+						...aggregates,
+					},
 					type: 'object',
 				},
 			],
@@ -263,6 +284,7 @@ export const createGroupByArgsSchema = (
 		columns,
 		(where.defs.where as { properties: Record<string, JsonSchema> })
 			.properties,
+		where.defs,
 	);
 	const orderBy = groupByOrderByDefinitions(columns);
 	const by = { enum: groupableKeys(columns) };
