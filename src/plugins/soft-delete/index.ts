@@ -152,6 +152,7 @@ export const softDelete = (options: SoftDeleteOptions = {}) => {
 		RestoreModelExtension,
 		Record<string, unknown>,
 		{
+			aggregate: VisibilityArgs;
 			count: VisibilityArgs;
 			cursor: VisibilityArgs;
 			delete: DeleteArgs;
@@ -161,6 +162,7 @@ export const softDelete = (options: SoftDeleteOptions = {}) => {
 			findMany: VisibilityArgs;
 			findOne: VisibilityArgs;
 			findUnique: VisibilityArgs;
+			groupBy: VisibilityArgs;
 			paginate: VisibilityArgs;
 			update: VisibilityArgs;
 			updateEach: VisibilityArgs;
@@ -172,6 +174,7 @@ export const softDelete = (options: SoftDeleteOptions = {}) => {
 		id: 'better-drizzle/soft-delete',
 		name: 'Soft Delete',
 		operationArgs: {
+			aggregate: visibilityArgs,
 			count: visibilityArgs,
 			cursor: visibilityArgs,
 			delete: deleteArgs,
@@ -181,6 +184,7 @@ export const softDelete = (options: SoftDeleteOptions = {}) => {
 			findMany: visibilityArgs,
 			findOne: visibilityArgs,
 			findUnique: visibilityArgs,
+			groupBy: visibilityArgs,
 			paginate: visibilityArgs,
 			update: visibilityArgs,
 			updateEach: visibilityArgs,
