@@ -162,7 +162,7 @@ The wrapper is benchmarked against raw Drizzle doing the same work. Reads land w
 
 The delegate API models the queries applications repeat. A handful of query shapes are better written as SQL, and for those raw Drizzle is the right tool:
 
-- **Reporting and analytics.** `GROUP BY` with aggregates, window functions over the result, and CTEs. The delegate API has `count`, but no `groupBy` or `sum`.
+- **Reporting and analytics.** Window functions over the result, CTEs, and grouping by expressions such as date buckets. The delegate API has [`aggregate` and `groupBy`](/docs/querying/aggregations) for `count`, `sum`, `avg`, `min`, and `max` over one table's fields.
 - **Set-based statements.** `INSERT ... SELECT`, `UPDATE ... FROM`, and other statements that move data between tables in one pass.
 - **Dialect-specific features the API does not model.** Full-text search ranking, custom operators, or extension functions, when they go beyond a `sql` fragment inside `where`.
 - **A measured hot path.** Parity overhead tops out around 11%, on read-only transactions. When a profiler shows that margin matters, hand-tune that one query.

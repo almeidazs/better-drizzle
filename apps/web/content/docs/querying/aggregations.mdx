@@ -1,0 +1,384 @@
+---
+title: Aggregations
+description: Count, sum, average, and find the smallest or largest value with aggregate(), and aggregate per group with groupBy().
+icon: ChartColumn
+seoTitle: 'Aggregations - aggregate & groupBy for Drizzle ORM'
+seoDescription: 'Typed aggregate() and groupBy() for Drizzle ORM: count, sum, avg, min, and max, distinct counts, having filters, sorting groups by aggregates, and result types per column.'
+---
+
+`aggregate()` computes `count`, `sum`, `avg`, `min`, and `max` over the matching rows and returns one object. `groupBy()` computes the same operators once per group and returns one row per group. Both compile to a single `SELECT` and are typed from the columns you pass.
+
+The examples use an `orders` table with a `customer` relation:
+
+```ts title="schema.ts"
+import { integer, numeric, pgTable, serial, text, timestamp } from 'drizzle-orm/pg-core';
+
+export const customers = pgTable('customers', {
+	id: serial('id').primaryKey(),
+	name: text('name').notNull(),
+});
+
+export const orders = pgTable('orders', {
+	id: serial('id').primaryKey(),
+	customerId: integer('customer_id')
+		.notNull()
+		.references(() => customers.id),
+	country: text('country').notNull(),
+	status: text('status', { enum: ['paid', 'pending'] }).notNull(),
+	total: numeric('total', { precision: 10, scale: 2 }).notNull(),
+	quantity: integer('quantity').notNull(),
+	couponCode: text('coupon_code'),
+	createdAt: timestamp('created_at').notNull().defaultNow(),
+});
+```
+
+## `aggregate`
+
+Pick the operators you need. Each one takes the fields to compute, except `count: true`, which counts rows:
+
+```ts tab="better-drizzle" tab-group="orm"
+const stats = await client.orders.aggregate({
+	where: { status: 'paid' },
+	count: true,
+	sum: { total: true },
+	avg: { quantity: true },
+	min: { createdAt: true },
+	max: { createdAt: true },
+});
+// {
+//   count: 120,
+//   sum: { total: '15430.50' },
+//   avg: { quantity: 2.4 },
+//   min: { createdAt: Date },
+//   max: { createdAt: Date },
+// }
+```
+
+```ts tab="Drizzle" tab-group="orm"
+import { avg, count, eq, max, min, sum } from 'drizzle-orm';
+
+const [stats] = await db
+	.select({
+		count: count(),
+		sum: { total: sum(orders.total) },
+		avg: { quantity: avg(orders.quantity).mapWith(Number) },
+		min: { createdAt: min(orders.createdAt) },
+		max: { createdAt: max(orders.createdAt) },
+	})
+	.from(orders)
+	.where(eq(orders.status, 'paid'));
+```
+
+- `sum` and `avg` accept numeric fields only.
+- `min` and `max` accept numeric, date, and text fields, including enums and UUIDs.
+- Other fields, such as booleans, JSON, and arrays, are a type error and throw `INVALID_ARGS` for untyped callers.
+- `where` takes the full [filter](/docs/querying/filters) surface, including [relation filters](/docs/querying/relation-filters).
+- Without operators, `aggregate()` returns `{}`.
+
+When no row matches, `count` is `0` and every other operator is `null`:
+
+```ts
+await client.orders.aggregate({
+	where: { country: 'XX' },
+	count: true,
+	sum: { quantity: true },
+});
+// { count: 0, sum: { quantity: null } }
+```
+
+### Aggregating a subset of rows
+
+`orderBy`, `take`, `skip`, and `cursor` select the rows first; the operators then run over that subset. For example, the average total of the 10 latest orders:
+
+```ts tab="better-drizzle" tab-group="orm"
+const recent = await client.orders.aggregate({
+	orderBy: { createdAt: 'desc' },
+	take: 10,
+	avg: { total: true },
+});
+// { avg: { total: '84.20' } }
+```
+
+```ts tab="Drizzle" tab-group="orm"
+import { avg, desc } from 'drizzle-orm';
+
+const latest = db
+	.select({ total: orders.total })
+	.from(orders)
+	.orderBy(desc(orders.createdAt))
+	.limit(10)
+	.as('latest');
+
+const [recent] = await db
+	.select({ avg: { total: avg(latest.total) } })
+	.from(latest);
+```
+
+The rows are read in a subquery, and the aggregate runs over it in the same statement.
+
+## Counting
+
+`count` has three forms:
+
+- `count: true` counts rows (`COUNT(*)`) and returns a number.
+- `count: { field: true }` counts the rows where `field` is not `NULL`.
+- `count: { field: 'distinct' }` counts the distinct non-null values of `field`.
+
+With an object, `all: true` adds `COUNT(*)` next to the field counts, and the result is an object with the same keys:
+
+```ts tab="better-drizzle" tab-group="orm"
+const counts = await client.orders.aggregate({
+	count: { all: true, couponCode: true, customerId: 'distinct' },
+});
+// { count: { all: 120, couponCode: 31, customerId: 48 } }
+```
+
+```ts tab="Drizzle" tab-group="orm"
+import { count, countDistinct } from 'drizzle-orm';
+
+const [counts] = await db
+	.select({
+		count: {
+			all: count(),
+			couponCode: count(orders.couponCode),
+			customerId: countDistinct(orders.customerId),
+		},
+	})
+	.from(orders);
+```
+
+`count()` takes the same selection through `select` and returns the counts directly. Without `select`, it still returns a number:
+
+```ts tab="better-drizzle" tab-group="orm"
+const counts = await client.orders.count({
+	where: { status: 'paid' },
+	select: { all: true, couponCode: true, customerId: 'distinct' },
+});
+// { all: 96, couponCode: 25, customerId: 41 }
+
+const paid = await client.orders.count({ where: { status: 'paid' } });
+// 96
+```
+
+```ts tab="Drizzle" tab-group="orm"
+import { count, countDistinct, eq } from 'drizzle-orm';
+
+const [counts] = await db
+	.select({
+		all: count(),
+		couponCode: count(orders.couponCode),
+		customerId: countDistinct(orders.customerId),
+	})
+	.from(orders)
+	.where(eq(orders.status, 'paid'));
+
+const [{ paid }] = await db
+	.select({ paid: count() })
+	.from(orders)
+	.where(eq(orders.status, 'paid'));
+```
+
+Counts are always numbers, and every field can be counted, whatever its type.
+
+## Result types
+
+Each value is typed and decoded from the column it reads, and the types are the same on PostgreSQL, MySQL, and SQLite:
+
+| Column | `sum` | `avg` | `min` / `max` |
+| --- | --- | --- | --- |
+| integer, real, double, and `bigint` / `numeric` with `mode: 'number'` | `number` | `number` | `number` |
+| `bigint` with `mode: 'bigint'` | `bigint` | `string` | `bigint` |
+| `numeric` / `decimal` (string mode) | `string` | `string` | `string` |
+| date and timestamp | not allowed | not allowed | the column's mode: `Date` or `string` |
+| text, varchar, enum, uuid | not allowed | not allowed | `string` |
+| boolean, JSON, arrays | not allowed | not allowed | not allowed |
+
+- Decimal sums and averages stay strings so no digits are lost.
+- The average of an integer column is a `number`.
+- Every value except `count` is `null` when no row matches, or when the field is `NULL` in every matching row.
+
+## `groupBy`
+
+`groupBy()` groups the matching rows by one or more fields and returns one row per group. Each row has the grouped fields plus the operators you selected:
+
+```ts tab="better-drizzle" tab-group="orm"
+const byCountry = await client.orders.groupBy({
+	by: ['country'],
+	where: { status: 'paid' },
+	count: true,
+	sum: { total: true },
+	orderBy: { country: 'asc' },
+});
+// [
+//   { country: 'AR', count: 1, sum: { total: '50.00' } },
+//   { country: 'BR', count: 2, sum: { total: '30.75' } },
+//   { country: 'US', count: 1, sum: { total: '40.75' } },
+// ]
+```
+
+```ts tab="Drizzle" tab-group="orm"
+import { asc, count, eq, sum } from 'drizzle-orm';
+
+const byCountry = await db
+	.select({
+		country: orders.country,
+		count: count(),
+		sum: { total: sum(orders.total) },
+	})
+	.from(orders)
+	.where(eq(orders.status, 'paid'))
+	.groupBy(orders.country)
+	.orderBy(asc(orders.country));
+```
+
+- `by` takes one field (`by: 'country'`) or an array (`by: ['country', 'status']`). Only fields of the model can be grouped, not relations.
+- The operators and result types are the same as in `aggregate()`.
+- `where` filters rows before they are grouped, and accepts relation filters.
+- When no row matches, the result is `[]`.
+
+## Filtering groups with `having`
+
+`having` filters the groups after they are computed:
+
+- A grouped field takes a regular filter: `{ country: { not: 'BR' } }`.
+- An aggregate nests the operator under the field: `{ total: { sum: { gt: 1000 } } }`, `{ createdAt: { min: { gte: date } } }`, `{ couponCode: { count: { gt: 0 } } }`.
+- A top-level `count` filters the number of rows in the group (`COUNT(*)`): `{ count: { gte: 2 } }`.
+- `AND`, `OR`, and `NOT` combine conditions, as in `where`.
+
+Aggregate filters accept `equals`, `not`, `in`, `notIn`, `lt`, `lte`, `gt`, and `gte`, or a plain value for equality.
+
+```ts tab="better-drizzle" tab-group="orm"
+const bigMarkets = await client.orders.groupBy({
+	by: ['country'],
+	count: true,
+	sum: { total: true },
+	having: {
+		country: { not: 'BR' },
+		total: { sum: { gt: 1000 } },
+		count: { gte: 2 },
+	},
+	orderBy: { country: 'asc' },
+});
+```
+
+```ts tab="Drizzle" tab-group="orm"
+import { and, asc, count, gt, gte, ne, sum } from 'drizzle-orm';
+
+const bigMarkets = await db
+	.select({
+		country: orders.country,
+		count: count(),
+		sum: { total: sum(orders.total) },
+	})
+	.from(orders)
+	.groupBy(orders.country)
+	.having(
+		and(
+			ne(orders.country, 'BR'),
+			gt(sum(orders.total), '1000'),
+			gte(count(), 2),
+		),
+	)
+	.orderBy(asc(orders.country));
+```
+
+A field that is not in `by` can only be filtered through an aggregate. `having: { status: 'paid' }` with `by: ['country']` throws `INVALID_ARGS`; filter the rows with `where` instead, or group by `status` too.
+
+## Sorting and paging groups
+
+`orderBy` sorts groups by grouped fields or by aggregates:
+
+| Sort by | `orderBy` |
+| --- | --- |
+| a grouped field | `{ country: 'asc' }` |
+| an aggregate of a field | `{ sum: { total: 'desc' } }`, `{ max: { createdAt: 'desc' } }` |
+| the rows in each group (`COUNT(*)`) | `{ count: 'desc' }` |
+| the non-null values of a field | `{ count: { couponCode: 'desc' } }` |
+
+Pass an array to sort by several keys, and `{ direction, nulls }` to place `NULL` values, as in [`findMany`](/docs/querying/reads#ordering-limit-and-offset). Sorting by a field that is not in `by` throws `INVALID_ARGS`.
+
+`take` and `skip` page the groups. They require `orderBy`, so the page is stable; without it they throw `INVALID_ARGS`.
+
+```ts tab="better-drizzle" tab-group="orm"
+const topCountries = await client.orders.groupBy({
+	by: ['country'],
+	count: true,
+	sum: { total: true },
+	orderBy: [{ sum: { total: 'desc' } }, { country: 'asc' }],
+	take: 5,
+});
+```
+
+```ts tab="Drizzle" tab-group="orm"
+import { asc, count, desc, sum } from 'drizzle-orm';
+
+const topCountries = await db
+	.select({
+		country: orders.country,
+		count: count(),
+		sum: { total: sum(orders.total) },
+	})
+	.from(orders)
+	.groupBy(orders.country)
+	.orderBy(desc(sum(orders.total)), asc(orders.country))
+	.limit(5);
+```
+
+`groupBy()` does not accept `cursor`.
+
+## Prepared statements and explain
+
+`aggregate()`, `groupBy()`, and `count({ select })` return lazy reads like `findMany`, so they support [`.prepare()`](/docs/querying/prepared-statements) and [`.explain()`](/docs/querying/explain). A `param()` can stand in for values in `where`, `having`, `take`, and `skip`:
+
+```ts tab="better-drizzle" tab-group="orm"
+import { param } from 'better-drizzle';
+
+const countryStats = client.orders
+	.aggregate({
+		where: { country: param('country') },
+		count: true,
+		sum: { quantity: true },
+	})
+	.prepare('orders.country-stats');
+
+const us = await countryStats.execute({ country: 'US' });
+// { count: 2, sum: { quantity: 7 } }
+
+const plan = await client.orders
+	.groupBy({ by: ['country'], count: true })
+	.explain();
+```
+
+```ts tab="Drizzle" tab-group="orm"
+import { count, eq, sql, sum } from 'drizzle-orm';
+
+const countryStats = db
+	.select({
+		count: count(),
+		sum: { quantity: sum(orders.quantity).mapWith(Number) },
+	})
+	.from(orders)
+	.where(eq(orders.country, sql.placeholder('country')))
+	.prepare('orders.country-stats');
+
+const [us] = await countryStats.execute({ country: 'US' });
+```
+
+`.explain()` reports one statement, with key `"data"` for `aggregate()` and `groupBy()`, and `"count"` for `count({ select })`.
+
+## Plugins, hooks, and the cache
+
+- Model scopes apply to the aggregated rows: [soft delete](/docs/plugins/soft-delete) hides deleted rows and accepts `deleted: 'with' | 'only'`, and [tenant](/docs/plugins/tenant) keeps only the current tenant's rows.
+- [Hooks](/docs/advanced/hooks) `beforeQuery` and `afterQuery` run with `action: 'aggregate'` or `action: 'groupBy'`. `count({ select })` keeps `action: 'count'`.
+- The [cache plugin](/docs/plugins/cache) accepts `cache` on both: `client.orders.aggregate({ count: true, cache: true })`. Any write to the model invalidates the cached result.
+
+## Limitations
+
+- **No date buckets.** `by` takes fields, not expressions, so grouping by day or month needs the Drizzle query builder with a `sql` expression in `groupBy`.
+- **No grouping by relation fields.** Group by the foreign key (`customerId`) and load the related rows separately, or use a Drizzle join.
+- **No distinct `sum` or `avg`.** Only `count` has a `'distinct'` form.
+- **No `cursor` in `groupBy()`.** Page groups with `orderBy`, `take`, and `skip`.
+- **No underscore names.** Prisma's `_count`, `_sum`, `_avg`, `_min`, and `_max` are `count`, `sum`, `avg`, `min`, and `max` here.
+- **Reserved names.** A field named `count`, `sum`, `avg`, `min`, or `max` cannot be in `by`, and `all` inside a `count` selection means `COUNT(*)`. See [reserved names](/docs/guides/limitations#reserved-names).
+
+For window functions, CTEs, and other reporting queries, use the [Drizzle query builder](/docs/guides/limitations#reporting-queries-need-drizzle) on the same connection.

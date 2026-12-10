@@ -150,7 +150,7 @@ On a scoped client, the core adds the tenant predicate to every statement that r
 
 | Path | Behavior |
 | --- | --- |
-| `findMany`, `findFirst`, `findOne`, `findUnique`, `count`, `exists` | only tenant rows |
+| `findMany`, `findFirst`, `findOne`, `findUnique`, `count`, `exists`, `aggregate`, `groupBy` | only tenant rows |
 | `paginate`, `cursor` | `data`, `total`, and the navigation flags count only tenant rows |
 | `include`, relation `select`, `.through()` relations | every relation stage, per-parent `take`/`skip` windows included |
 | `some`, `every`, `none`, `is`, `isNot` | rows of other tenants are absent: they never match `some` and never break `every` |

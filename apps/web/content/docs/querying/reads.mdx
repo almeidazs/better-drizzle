@@ -16,6 +16,10 @@ Every table delegate exposes the same read methods. They differ in how many rows
 | `findUnique` | `Row \| null` | `null`, or `.throw()` |
 | `count` | `number` | `0` |
 | `exists` | `boolean` | `false` |
+| `aggregate` | `{ count?, sum?, avg?, min?, max? }` | `count` is `0`, other operators `null` |
+| `groupBy` | `Group[]` | empty array |
+
+`aggregate` and `groupBy` are covered in [aggregations](/docs/querying/aggregations).
 
 ## `findMany`
 
@@ -138,7 +142,9 @@ const taken = found.length > 0;
 
 <Callout type="info">
 	`count` and `exists` accept only `where`, `cursor`, and `meta` - projections
-	and ordering do not apply to them.
+	and ordering do not apply to them. `count` also takes `select` to count
+	several fields at once: `count({ select: { all: true, email: true } })`
+	returns `{ all, email }`. See [counting](/docs/querying/aggregations#counting).
 </Callout>
 
 ## Ordering, limit, and offset
@@ -281,3 +287,5 @@ See [throwing results](/docs/writing/throwing-results) for the full pattern.
 | `findUnique` | lookup by a unique field like email or slug |
 | `count` | an aggregate count for a filtered set |
 | `exists` | a cheap "is there at least one?" check |
+| `aggregate` | sums, averages, minimums, and maximums over a filtered set |
+| `groupBy` | the same operators per group, such as totals per country |

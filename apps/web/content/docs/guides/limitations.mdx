@@ -3,27 +3,35 @@ title: Limitations & tradeoffs
 description: What better-drizzle does not do, where plugins stop applying, and where it stays native-first or explicit instead of adding silent abstractions.
 icon: TriangleAlert
 seoTitle: 'Limitations & Tradeoffs'
-seoDescription: 'What better-drizzle does not cover on top of Drizzle ORM: aggregates, ordering, plugin scope on relations, soft-delete coverage, locks, and raw SQL rules.'
+seoDescription: 'What better-drizzle does not cover on top of Drizzle ORM: reporting queries, ordering, plugin scope on relations, soft-delete coverage, locks, and raw SQL rules.'
 ---
 
 better-drizzle covers the common repository calls and leaves the rest to Drizzle. The raw Drizzle `db` you passed to `better()` stays available for anything listed here.
 
-## No `groupBy` or aggregates beyond count
+## Reporting queries need Drizzle
 
-Delegates expose `count()` and `exists()`, and `include: { count: { select: { ... } } }` projects relation counts. There is no `groupBy`, `sum`, `avg`, `min`, or `max`. Use the Drizzle query builder for those:
+[`aggregate()` and `groupBy()`](/docs/querying/aggregations) compute `count`, `sum`, `avg`, `min`, and `max` over the fields of one table. They do not cover:
+
+- grouping by an expression, such as a date bucket (per day or month)
+- grouping by a relation's fields
+- `sum` or `avg` of distinct values (`count` has a `'distinct'` form)
+- `cursor` in `groupBy()`
+- window functions and CTEs
+
+Use the Drizzle query builder for those:
 
 ```ts
-import { avg, count, eq } from 'drizzle-orm';
+import { count, eq, sql, sum } from 'drizzle-orm';
 
-const stats = await db
-	.select({
-		authorId: posts.authorId,
-		total: count(),
-		avgScore: avg(posts.score),
-	})
-	.from(posts)
-	.where(eq(posts.published, true))
-	.groupBy(posts.authorId);
+// PostgreSQL
+const month = sql<string>`date_trunc('month', ${orders.createdAt})`;
+
+const perMonth = await db
+	.select({ month, orders: count(), revenue: sum(orders.total) })
+	.from(orders)
+	.where(eq(orders.status, 'paid'))
+	.groupBy(month)
+	.orderBy(month);
 ```
 
 ## `orderBy` takes columns and relations, not expressions
@@ -55,7 +63,13 @@ const rows = await db
 
 `count` is reserved in two places. In `include`, the key `count` always means the relation count, so a relation named `count` cannot be loaded through `include`. In `orderBy`, `{ posts: { count: 'desc' } }` always means the relation count on a to-many relation, so a to-many relation named `count` cannot be sorted by its own fields. A `one` relation can still sort by a scalar column named `count`.
 
-Rename the relation or column to avoid the collision. The `_count` alias was a deprecated way around it and is removed in 0.5; an escape hatch for the aggregate operators will be provided where one is needed.
+Rename the relation or column to avoid the collision. The `_count` alias was a deprecated way around it and is removed in 0.5.
+
+[`aggregate()` and `groupBy()`](/docs/querying/aggregations) reserve a few more names:
+
+- `groupBy()` results put the operators next to the grouped fields, so a field named `count`, `sum`, `avg`, `min`, or `max` cannot be in `by`. It is a type error and throws `INVALID_ARGS`; rename the column to group by it. Such a field can still be aggregated, for example `sum: { count: true }`.
+- In `having`, a top-level `count` filters `COUNT(*)`, so a field named `count` cannot be filtered there.
+- Inside a `count` selection, `all` means `COUNT(*)`. On a table with a field named `all`, `count: { all: true }` throws `INVALID_ARGS`.
 
 ## Pagination inputs
 

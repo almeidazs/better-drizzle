@@ -81,7 +81,7 @@ type Row = Record<string, unknown>;
 // Operations whose `where` must be limited to the current tenant.
 const SCOPED_KINDS = new Set([
 	'findMany', 'findFirst', 'findOne', 'findUnique',
-	'count', 'exists', 'paginate', 'cursor',
+	'count', 'exists', 'paginate', 'cursor', 'aggregate', 'groupBy',
 	'update', 'updateMany', 'updateEach', 'delete', 'deleteMany',
 ]);
 
@@ -183,7 +183,7 @@ definePlugin({
 
 Only the types matter. The values are placeholders and are never read at runtime. Supported keys:
 
-- reads: `findMany`, `findFirst`, `findOne`, `findUnique`, `count`, `exists`, `paginate`, `cursor`
+- reads: `findMany`, `findFirst`, `findOne`, `findUnique`, `count`, `exists`, `paginate`, `cursor`, `aggregate`, `groupBy`
 - writes: `create`, `createMany`, `update`, `updateMany`, `updateEach`, `delete`, `deleteMany`, `upsert`, `upsertMany`
 
 Each field name belongs to one plugin per operation. If two plugins declare the same key on the same operation, bootstrap fails with `PLUGIN_OPERATION_ARG_CONFLICT`.

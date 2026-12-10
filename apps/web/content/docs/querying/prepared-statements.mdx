@@ -57,7 +57,9 @@ Every read returns a result with `.prepare(name?)`:
 | --- | --- |
 | `findUnique`, `findFirst`, `findOne` | the row or `null`; chain `.throw()` to reject when nothing matches |
 | `findMany` | the rows |
-| `count` | a number |
+| `count` | a number, or an object of counts with `select` |
+| `aggregate` | the aggregate object |
+| `groupBy` | the groups |
 | `exists` | a boolean |
 | `paginate` | `{ data, pagination }` with offset metadata |
 | `cursor` | `{ data, pagination }` with cursor metadata |
@@ -99,6 +101,7 @@ const admins = await listAdmins.execute();
 | Array filters | `{ tags: { has: param('tag') } }`, `hasSome`, `some`, ... | PostgreSQL |
 | JSONB paths | `{ profile: { 'address.city': param('city') } }` | PostgreSQL |
 | `take` / `skip` | `{ take: param('take'), skip: param('skip') }` | all |
+| `groupBy` `having` | `{ having: { total: { sum: { gte: param('min') } } } }` | all |
 | `page` / `perPage` / `limit` | `paginate({ page: param('page'), perPage: 20 })` | all |
 | Cursors | `cursor({ after: param('after') })`, `findMany({ cursor: param('cursor') })` | all |
 

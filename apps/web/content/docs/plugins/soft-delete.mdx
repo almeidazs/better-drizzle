@@ -83,7 +83,7 @@ Every option is optional. Column names are the property keys in your Drizzle tab
 
 | Operation | Behavior |
 | --- | --- |
-| `findMany`, `findFirst`, `findOne`, `findUnique`, `count`, `exists` | deleted rows hidden |
+| `findMany`, `findFirst`, `findOne`, `findUnique`, `count`, `exists`, `aggregate`, `groupBy` | deleted rows hidden |
 | `paginate`, `cursor` | deleted rows hidden from `data`, `total`, and the navigation flags |
 | `update`, `updateMany`, `updateEach` | deleted rows are not updated |
 | `delete`, `deleteMany` | soft by default: set `column` on live rows instead of deleting |

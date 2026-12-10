@@ -156,6 +156,10 @@ This table shows the level each preset sets. `off` means the preset does not ena
 | `requireOrderByForLimit` | off | off | warn |
 | `requireOrderByForPagination` | off | off | warn |
 | `requireOrderByForCursor` | error | error | error |
+| `requireWhereForAggregate` | off | off | warn |
+| `requireLimitForGroupBy` | off | off | warn |
+| `maxGroupByLimit` | warn, 1000 | warn, 1000 | error, 1000 |
+| `requireOrderByForGroupByLimit` | error | error | error |
 | `requireStableOrderByForCursor` | off | warn | error |
 | `maxIncludeDepth` | off | warn, 3 | error, 2 |
 | `maxIncludeRelations` | off | warn, 5 | error, 3 |
@@ -192,7 +196,9 @@ Some preset entries set options beyond the level:
 
 - `noEmptyWhere` checks only `update`, `updateMany`, `delete`, and `deleteMany`. It treats a missing `where` and an empty `AND: []` / `OR: []` as empty.
 - `noUnboundedFindMany` allows a `findMany` that has `take` or `limit`. `safe()` and `recommended()` also allow it when there is a `where`; `strict()` does not.
-- `maxLimit` applies to `findMany`, `paginate`, and `cursor`.
+- `maxLimit` applies to `findMany`, `paginate`, and `cursor`. `groupBy` is capped by `maxGroupByLimit` instead.
+- `requireOrderByForGroupByLimit` is `'error'` from `safe()` on because `groupBy` with `take` or `skip` and no `orderBy` is rejected by the client anyway. The rule reports it as a rule violation first, with the model and path.
+- `requireWhereForAggregate` and `requireLimitForGroupBy` are only in `strict()`. A full-table `aggregate()` and a `groupBy` over a low-cardinality column are normal in reports, so the lower presets leave them off.
 - `requireStableOrderByForCursor` is set with `requirePrimaryKeyInOrderBy: false`, so it never fires in any preset. Set `requirePrimaryKeyInOrderBy: true` to use it.
 - `requireRawTimeout` uses `defaultTimeoutMs: 5000` and `maxTimeoutMs: 30000`.
 - `noRawMutation` allows statements that start with `create extension` or `refresh materialized view`.
@@ -314,7 +320,6 @@ The types, and some presets, accept the rules below, but the plugin does not eva
 - `requireAuditContext`, `noAuditLogForIgnoredModelWrite`
 - `maxNestedWriteDepth`, `requireTransactionForNestedWrite`
 - `requireUniqueWhereForConnect`, `requireUniqueWhereForConnectOrCreate`, `noAmbiguousNestedRelation`
-- `requireWhereForAggregate`, `requireLimitForGroupBy`, `maxGroupByLimit`, `requireOrderByForGroupByLimit`
 - `noDynamicPreparedShape`, `noPreparedNameConflict`
 - `noUnsupportedDialectFeature`, `noSilentDialectFallback`
 

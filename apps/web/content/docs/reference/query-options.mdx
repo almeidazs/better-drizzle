@@ -72,7 +72,7 @@ orderBy: { posts: { count: 'desc' } }
 
 Each relation key becomes a correlated subquery in the same statement's `ORDER BY`. A missing `one` relation sorts as `NULL`; a to-many `count` with no related rows is `0`. An aggregate `count` on a `one` relation, a field map on a to-many relation, or a non-object relation value throws `INVALID_ARGS`, as does a relation key combined with `cursor` or `cursor()`. A real scalar column named `count` on a `one` relation remains sortable. SQL expressions in `orderBy` still require Drizzle directly. See [ordering by relations](/docs/querying/reads#ordering-by-relations) and [limitations](/docs/guides/limitations).
 
-`count` and `exists` accept only `where`, `cursor`, and `meta`.
+`count` and `exists` accept only `where`, `cursor`, and `meta`. `count` also accepts `select`, which returns one count per key instead of a number. `aggregate` and `groupBy` arguments are covered in [aggregate arguments](#aggregate-arguments).
 
 `findUnique` accepts the same query-argument shape as the other reads, but its `where` must pin one row: an equality on every primary key column, on a unique column, or on every column of a composite unique key. Otherwise it throws `UNIQUE_WHERE_REQUIRED` before any SQL runs. See [reads](/docs/querying/reads#findunique).
 
@@ -194,6 +194,69 @@ It returns `{ data, pagination: { type, page, perPage, total, pageCount, hasNext
 Pass `after` or `before`, never both. Both take a cursor object, such as a previous `nextCursor` / `previousCursor`. Without `orderBy`, pages are ordered by primary key ascending. `orderBy` must use scalar columns only: a relation key throws `INVALID_ARGS`, including on the first page.
 
 It returns `{ data, pagination: { type, hasNext, hasPrevious, nextCursor, previousCursor } }`. See [pagination](/docs/querying/pagination).
+
+## Aggregate arguments
+
+`aggregate` accepts `where`, `orderBy`, `take`, `skip`, `cursor`, `comment`, and `meta`, plus the operators. `orderBy`, `take`, `skip`, and `cursor` select the rows before the operators run.
+
+<TypeTable
+	type={{
+		count: {
+			description: "`true` counts rows. An object counts per key: `all: true` is `COUNT(*)`, a field set to `true` counts its non-null values, and `'distinct'` counts distinct values.",
+			type: "true | { all?: true; [field]?: true | 'distinct' }",
+		},
+		sum: {
+			description: 'Sums numeric fields.',
+			type: '{ [numericField]?: true }',
+		},
+		avg: {
+			description: 'Averages numeric fields.',
+			type: '{ [numericField]?: true }',
+		},
+		min: {
+			description: 'Smallest value of numeric, date, and text fields.',
+			type: '{ [field]?: true }',
+		},
+		max: {
+			description: 'Largest value of numeric, date, and text fields.',
+			type: '{ [field]?: true }',
+		},
+	}}
+/>
+
+`groupBy` accepts the same operators, plus:
+
+<TypeTable
+	type={{
+		by: {
+			description: 'Field, or fields, that define each group. Relations and fields named like an operator are rejected.',
+			type: 'field | field[]',
+			required: true,
+		},
+		where: {
+			description: 'Filters rows before they are grouped.',
+			type: 'Where',
+		},
+		having: {
+			description: 'Filters groups. Grouped fields take regular filters, aggregates nest by operator (`{ total: { sum: { gt: 100 } } }`), and a top-level `count` filters `COUNT(*)`.',
+			type: 'GroupByHaving',
+		},
+		orderBy: {
+			description: "Sorts groups by grouped fields (`{ country: 'asc' }`), aggregates (`{ sum: { total: 'desc' } }`), or `COUNT(*)` (`{ count: 'desc' }`).",
+			type: 'GroupByOrderBy | GroupByOrderBy[]',
+		},
+		take: {
+			description: 'Maximum number of groups. Requires `orderBy`.',
+			type: 'number',
+		},
+		skip: {
+			description: 'Groups to skip. Requires `orderBy`.',
+			type: 'number',
+		},
+	}}
+/>
+
+See [aggregations](/docs/querying/aggregations) for result types and examples.
 
 ## Write-specific arguments
 

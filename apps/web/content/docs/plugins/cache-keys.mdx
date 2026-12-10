@@ -100,7 +100,7 @@ The plugin never searches Redis for keys to delete. Instead, every entry stores 
 | --- | --- | --- |
 | `v:all` | `$cache.clear()` | always |
 | `v:m:<model>:epoch` | writes whose target rows are unknown, primary key changes, cascades, `invalidate({ models })` | the read touches the model at all |
-| `v:m:<model>:rows` | every write to the model, `invalidate({ models })` | the read is a list, count, or page, or its result is empty |
+| `v:m:<model>:rows` | every write to the model, `invalidate({ models })` | the read is a list, count, page, `aggregate`, or `groupBy`, or its result is empty |
 | `v:e:<model>:<primary key>` | writes whose `where` pins that primary key | the read's `where` pins that primary key |
 | `v:t:<tag>` | `invalidate({ tags })`, write and raw `cache.invalidate.tags` | the read has the tag |
 | `v:k:<key>` | `invalidate({ keys })` | the read uses that custom key |

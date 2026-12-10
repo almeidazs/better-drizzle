@@ -16,14 +16,16 @@ A model delegate is what you get from `client.users`, `client.posts`, or `client
 | `findFirst` | `(args?: QueryArgs)` | `ThrowingResult<Row>` |
 | `findOne` | `(args?: QueryArgs)` | `ThrowingResult<Row>` (alias of `findFirst`) |
 | `findUnique` | `(args: QueryArgs)`, `where` must pin one row by a primary or unique key | `ThrowingResult<Row>` |
-| `count` | `(args?: CountArgs)` | `number` |
+| `count` | `(args?: CountArgs)` | `number`, or `{ [key]: number }` with `select` |
 | `exists` | `(args?: ExistsArgs)` | `boolean` |
 | `paginate` | `(args: PaginationArgs)` | `OffsetPaginationResult<Row>` |
 | `cursor` | `(args: CursorArgs)` | `CursorPaginationResult<Row>` |
+| `aggregate` | `(args?: AggregateArgs)` | `{ count?, sum?, avg?, min?, max? }` |
+| `groupBy` | `(args: GroupByArgs)` | `Group[]`: the `by` fields plus the selected operators |
 
 Every read returns an explainable result: a lazy thenable that runs the read when awaited, with an extra `.explain(options?)` method that returns the query plan. See [explain](/docs/querying/explain). Reads also expose `.prepare(name?)`, which compiles the read once, with `param()` markers in place of values, and returns a statement with `execute(values)`. See [prepared statements](/docs/querying/prepared-statements).
 
-`ThrowingResult<T>` is an explainable `Promise<T | null>` with a `.throw()` method - see [throwing results](/docs/writing/throwing-results). All read args are documented in [query options](/docs/reference/query-options), and pagination results in [pagination](/docs/querying/pagination).
+`ThrowingResult<T>` is an explainable `Promise<T | null>` with a `.throw()` method - see [throwing results](/docs/writing/throwing-results). All read args are documented in [query options](/docs/reference/query-options), pagination results in [pagination](/docs/querying/pagination), and aggregate results in [aggregations](/docs/querying/aggregations).
 
 ## Writes
 

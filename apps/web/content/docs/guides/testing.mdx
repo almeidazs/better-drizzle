@@ -202,7 +202,7 @@ To assert on hooks, plugins, and errors, see [test assertions](/docs/guides/test
 
 ## Awaiting reads
 
-Read methods (`findMany`, `findFirst`, `findOne`, `findUnique`, `count`, `exists`, `paginate`, `cursor`) return lazy thenables, like Drizzle's query builders: the query runs when you `await` it. Bun's `expect(...).resolves` / `.rejects` only accept native promises, so await the read first, or wrap it with `Promise.resolve(...)`. Helpers that already return promises, such as `.throw()` and `.explain()`, work with them directly:
+Read methods (`findMany`, `findFirst`, `findOne`, `findUnique`, `count`, `exists`, `paginate`, `cursor`, `aggregate`, `groupBy`) return lazy thenables, like Drizzle's query builders: the query runs when you `await` it. Bun's `expect(...).resolves` / `.rejects` only accept native promises, so await the read first, or wrap it with `Promise.resolve(...)`. Helpers that already return promises, such as `.throw()` and `.explain()`, work with them directly:
 
 ```ts
 expect(await ctx.client.users.findMany({ take: 2 })).toHaveLength(2);

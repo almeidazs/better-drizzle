@@ -123,7 +123,7 @@ Memory is mixed: single reads use less heap, while mixed-read batches and transa
 
 ## When raw Drizzle is the better tool
 
-- **Reports and analytics**: `groupBy`, `sum`, `avg`, window functions, CTEs. Delegates only have `count`, `exists`, and relation `count`.
+- **Reports and analytics**: window functions, CTEs, and grouping by expressions such as date buckets. Delegates have [`aggregate` and `groupBy`](/docs/querying/aggregations) for `count`, `sum`, `avg`, `min`, and `max` over one table's fields.
 - **Set-based statements**: `INSERT ... SELECT`, `UPDATE ... FROM`.
 - **SQL the API does not model**: expressions in `ORDER BY`, full-text ranking, extension functions.
 - **A profiled hot path** where a few microseconds matter.

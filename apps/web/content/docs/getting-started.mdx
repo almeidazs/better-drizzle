@@ -291,7 +291,7 @@ const exists = await client.users.exists({ where: { id: 1 } });
 
 - one delegate per table: `client.users`, `client.posts`
 - a dynamic lookup: `client.repository(name)` ([details](/docs/guides/dynamic-repositories))
-- typed reads: `findMany`, `findFirst`, `findOne`, `findUnique`, `count`, `exists`
+- typed reads: `findMany`, `findFirst`, `findOne`, `findUnique`, `count`, `exists`, `aggregate`, `groupBy`
 - typed writes: `create`, `createMany`, `update`, `updateMany`, `delete`, `deleteMany`, `upsert`, `upsertMany`
 - pagination, raw SQL, hooks, transactions, and plugins on the same client
 

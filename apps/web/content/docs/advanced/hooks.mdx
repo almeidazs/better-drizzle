@@ -43,7 +43,7 @@ const client = better(db, {
 		| `beforeCreate` / `afterCreate` | `create`, `createMany`, `upsert`, `upsertMany` |
 		| `beforeUpdate` / `afterUpdate` | `update`, `updateMany`, `updateEach` |
 		| `beforeDelete` / `afterDelete` | `delete`, `deleteMany` |
-		| `beforeQuery` / `afterQuery` | `findMany`, `findFirst`, `findOne`, `findUnique`, `count`, `exists`, `paginate`, `cursor` |
+		| `beforeQuery` / `afterQuery` | `findMany`, `findFirst`, `findOne`, `findUnique`, `count`, `exists`, `paginate`, `cursor`, `aggregate`, `groupBy` |
 
 		`upsert` fires the create hooks only, with `action: 'upsert'`.
 	</Tab>

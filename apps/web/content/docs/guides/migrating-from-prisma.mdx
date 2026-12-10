@@ -142,8 +142,54 @@ const post = await client.transaction(async (tx) => {
 });
 ```
 
-- **Aggregates**: `aggregate` and `groupBy` move to the Drizzle query builder on `db`. `count()` stays on the client.
+- **Aggregates**: `aggregate`, `groupBy`, and `count({ select })` keep their shape without the underscores. See [aggregates and groupBy](#aggregates-and-groupby) below.
 - **Relation counts**: Prisma's `_count` is `count` here, in `include` and in `orderBy`. The result key is `count` too. `_count` still works as a deprecated alias in 0.4 and is removed in 0.5.
+
+### Aggregates and groupBy
+
+The operators drop their underscore, in the arguments and in the result:
+
+| Prisma | better-drizzle |
+| --- | --- |
+| `_count: true` | `count: true`, returns a number |
+| `_count: { _all: true, email: true }` | `count: { all: true, email: true }` |
+| `_sum`, `_avg`, `_min`, `_max` | `sum`, `avg`, `min`, `max` |
+| `count({ select: { _all: true, email: true } })` | `count({ select: { all: true, email: true } })` |
+| `having: { total: { _sum: { gt: 100 } } }` | `having: { total: { sum: { gt: 100 } } }` |
+| `orderBy: { _sum: { total: 'desc' } }` | `orderBy: { sum: { total: 'desc' } }` |
+| `orderBy: { _count: { email: 'desc' } }` | `orderBy: { count: { email: 'desc' } }` |
+
+```ts title="Prisma"
+const byCountry = await prisma.order.groupBy({
+	by: ['country'],
+	where: { status: 'paid' },
+	_count: { _all: true },
+	_sum: { total: true },
+	having: { total: { _sum: { gt: 1000 } } },
+	orderBy: { _sum: { total: 'desc' } },
+	take: 10,
+});
+```
+
+```ts title="better-drizzle"
+const byCountry = await client.orders.groupBy({
+	by: ['country'],
+	where: { status: 'paid' },
+	count: { all: true },
+	sum: { total: true },
+	having: { total: { sum: { gt: 1000 } } },
+	orderBy: { sum: { total: 'desc' } },
+	take: 10,
+});
+```
+
+Other differences:
+
+- **Result types**: `Decimal` columns come back as strings (`'15430.50'`), not `Prisma.Decimal` objects. A `bigint` average is a string too. Integer averages and float values are numbers. See [result types](/docs/querying/aggregations#result-types).
+- **Counting rows**: `count: true` returns a number, and `count: { all: true }` returns `{ all: number }`. `'distinct'` counts distinct values: `count: { email: 'distinct' }`.
+- **Sorting by group size**: `orderBy: { count: 'desc' }` sorts by `COUNT(*)`.
+- **Paging groups**: `take` and `skip` require `orderBy`, and `groupBy` has no `cursor`.
+- **Reserved names**: a field named `count`, `sum`, `avg`, `min`, or `max` cannot be grouped by. See [reserved names](/docs/guides/limitations#reserved-names).
 
 ## 6. Transactions
 
