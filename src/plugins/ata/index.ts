@@ -54,6 +54,7 @@ export const ata = <
 		BetterDrizzleAtaModelExtension,
 		Record<never, never>,
 		{
+			aggregate: { validate?: boolean };
 			count: { validate?: boolean };
 			create: { validate?: boolean };
 			createMany: { validate?: boolean };
@@ -65,6 +66,7 @@ export const ata = <
 			findMany: { validate?: boolean };
 			findOne: { validate?: boolean };
 			findUnique: { validate?: boolean };
+			groupBy: { validate?: boolean };
 			paginate: { validate?: boolean };
 			update: { validate?: boolean };
 			updateEach: { validate?: boolean };
@@ -133,8 +135,14 @@ export const ata = <
 					)
 				)
 					return;
-				// `count` answers a number and `exists` a boolean; neither is a row.
-				if (context.kind === 'count' || context.kind === 'exists')
+				// `count` answers a number and `exists` a boolean, and `aggregate`
+				// and `groupBy` answer computed values; none of them is a row.
+				if (
+					context.kind === 'aggregate' ||
+					context.kind === 'count' ||
+					context.kind === 'exists' ||
+					context.kind === 'groupBy'
+				)
 					return;
 
 				// The paginated shapes wrap the rows in an envelope the core owns.
@@ -319,13 +327,19 @@ export const ata = <
 				const schemas = getRegistry(context.schema);
 				const table = String(context.table);
 				const args =
-					context.kind === 'count' || context.kind === 'exists'
-						? schemas.getCountArgs(table)
-						: context.kind === 'cursor'
-							? schemas.getCursorArgs(table)
-							: context.kind === 'paginate'
-								? schemas.getPaginationArgs(table)
-								: schemas.getQueryArgs(table);
+					context.kind === 'aggregate'
+						? schemas.getAggregateArgs(table)
+						: context.kind === 'count'
+							? schemas.getCountArgs(table)
+							: context.kind === 'exists'
+								? schemas.getExistsArgs(table)
+								: context.kind === 'groupBy'
+									? schemas.getGroupByArgs(table)
+									: context.kind === 'cursor'
+										? schemas.getCursorArgs(table)
+										: context.kind === 'paginate'
+											? schemas.getPaginationArgs(table)
+											: schemas.getQueryArgs(table);
 
 				validateOrThrow(args, context.args, {
 					operation: `${context.kind} args`,
@@ -382,6 +396,7 @@ export const ata = <
 		id: 'better-drizzle/ata',
 		name: 'ata',
 		operationArgs: {
+			aggregate: { validate: undefined as boolean | undefined },
 			count: { validate: undefined as boolean | undefined },
 			create: { validate: undefined as boolean | undefined },
 			createMany: { validate: undefined as boolean | undefined },
@@ -393,6 +408,7 @@ export const ata = <
 			findMany: { validate: undefined as boolean | undefined },
 			findOne: { validate: undefined as boolean | undefined },
 			findUnique: { validate: undefined as boolean | undefined },
+			groupBy: { validate: undefined as boolean | undefined },
 			paginate: { validate: undefined as boolean | undefined },
 			update: { validate: undefined as boolean | undefined },
 			updateEach: { validate: undefined as boolean | undefined },

@@ -14,11 +14,16 @@ import type {
 	BetterDrizzleAtaModelSchemas,
 	JsonSchema,
 } from '../types';
+import {
+	createAggregateArgsSchema,
+	createCountArgsSchema,
+	createGroupByArgsSchema,
+} from './aggregate';
 import { invalidResiduePath, type ResidueKind } from './column';
 import {
-	createCountArgsSchema,
 	createCursorArgsSchema,
 	createDeleteArgsSchema,
+	createExistsArgsSchema,
 	createOrderBySchema,
 	createPaginationArgsSchema,
 	createQueryArgsSchema,
@@ -49,10 +54,13 @@ export type TableEntry = {
 
 export type AtaSchemasRegistry = {
 	get(tableName: string): TableEntry | undefined;
+	getAggregateArgs(tableName: string): AtaCompiledSchema;
 	getCountArgs(tableName: string): AtaCompiledSchema;
 	getCreate(tableName: string): AtaCompiledSchema;
 	getCursorArgs(tableName: string): AtaCompiledSchema;
 	getDeleteArgs(tableName: string, many: boolean): AtaCompiledSchema;
+	getExistsArgs(tableName: string): AtaCompiledSchema;
+	getGroupByArgs(tableName: string): AtaCompiledSchema;
 	getPaginationArgs(tableName: string): AtaCompiledSchema;
 	getQueryArgs(tableName: string): AtaCompiledSchema;
 	getResult(
@@ -244,6 +252,9 @@ export const createAtaSchemasRegistry = <
 			residueArrays: selectRow.residueArrays,
 			relations,
 			schemas: {
+				aggregate: compiled(
+					createAggregateArgsSchema(columns, relations, orderBy),
+				),
 				count: compiled(createCountArgsSchema(columns, relations)),
 				create: compiled(
 					create.schema,
@@ -257,6 +268,8 @@ export const createAtaSchemasRegistry = <
 				deleteMany: compiled(
 					createDeleteArgsSchema(columns, relations, false),
 				),
+				exists: compiled(createExistsArgsSchema(columns, relations)),
+				groupBy: compiled(createGroupByArgsSchema(columns, relations)),
 				orderBy: compiled(createOrderBySchema(columns, orderBy)),
 				pagination: compiled(
 					createPaginationArgsSchema(columns, relations, orderBy),
@@ -366,11 +379,14 @@ export const createAtaSchemasRegistry = <
 
 	return {
 		get,
+		getAggregateArgs: (t) => argsOf(t, (e) => e.schemas.aggregate),
 		getCountArgs: (t) => argsOf(t, (e) => e.schemas.count),
 		getCreate: (t) => argsOf(t, (e) => e.schemas.create),
 		getCursorArgs: (t) => argsOf(t, (e) => e.schemas.cursor),
 		getDeleteArgs: (t, many) =>
 			argsOf(t, (e) => (many ? e.schemas.deleteMany : e.schemas.delete)),
+		getExistsArgs: (t) => argsOf(t, (e) => e.schemas.exists),
+		getGroupByArgs: (t) => argsOf(t, (e) => e.schemas.groupBy),
 		getPaginationArgs: (t) => argsOf(t, (e) => e.schemas.pagination),
 		getQueryArgs: (t) => argsOf(t, (e) => e.schemas.query),
 		getResult,

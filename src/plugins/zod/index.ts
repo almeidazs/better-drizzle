@@ -54,6 +54,7 @@ export const zod = <
 		Record<never, never>,
 		Record<never, never>,
 		{
+			aggregate: { validate?: boolean };
 			count: { validate?: boolean };
 			// `extend` fields may travel alongside columns; the plugin strips
 			// them before Drizzle, so extra data keys are allowed here.
@@ -70,6 +71,7 @@ export const zod = <
 			findMany: { validate?: boolean };
 			findOne: { validate?: boolean };
 			findUnique: { validate?: boolean };
+			groupBy: { validate?: boolean };
 			paginate: { validate?: boolean };
 			update: { validate?: boolean; data?: ExtensibleData };
 			updateEach: { validate?: boolean };
@@ -91,6 +93,7 @@ export const zod = <
 		id: 'better-drizzle/zod',
 		name: 'Zod',
 		operationArgs: {
+			aggregate: { validate: undefined as boolean | undefined },
 			count: { validate: undefined as boolean | undefined },
 			create: { validate: undefined as boolean | undefined },
 			createMany: { validate: undefined as boolean | undefined },
@@ -102,6 +105,7 @@ export const zod = <
 			findMany: { validate: undefined as boolean | undefined },
 			findOne: { validate: undefined as boolean | undefined },
 			findUnique: { validate: undefined as boolean | undefined },
+			groupBy: { validate: undefined as boolean | undefined },
 			paginate: { validate: undefined as boolean | undefined },
 			update: { validate: undefined as boolean | undefined },
 			updateEach: { validate: undefined as boolean | undefined },
@@ -263,31 +267,38 @@ export const zod = <
 				if (!enabled) return;
 
 				parseOrThrow(
-					context.kind === 'count'
-						? zodRegistry.getCountArgsSchema(context.table)
-						: context.kind === 'exists'
-							? zodRegistry.getExistsArgsSchema(context.table)
-							: context.kind === 'cursor'
-								? zodRegistry.getCursorArgsSchema(context.table)
-								: context.kind === 'paginate'
-									? zodRegistry.getPaginationArgsSchema(
+					context.kind === 'aggregate'
+						? zodRegistry.getAggregateArgsSchema(context.table)
+						: context.kind === 'count'
+							? zodRegistry.getCountArgsSchema(context.table)
+							: context.kind === 'exists'
+								? zodRegistry.getExistsArgsSchema(context.table)
+								: context.kind === 'groupBy'
+									? zodRegistry.getGroupByArgsSchema(
 											context.table,
 										)
-									: zodRegistry.getQueryArgsSchema(
-											context.table,
-										),
+									: context.kind === 'cursor'
+										? zodRegistry.getCursorArgsSchema(
+												context.table,
+											)
+										: context.kind === 'paginate'
+											? zodRegistry.getPaginationArgsSchema(
+													context.table,
+												)
+											: zodRegistry.getQueryArgsSchema(
+													context.table,
+												),
 					context.args,
 					{
 						operation:
-							context.kind === 'count'
-								? 'count args'
-								: context.kind === 'exists'
-									? 'exists args'
-									: context.kind === 'cursor'
-										? 'cursor args'
-										: context.kind === 'paginate'
-											? 'paginate args'
-											: 'query args',
+							context.kind === 'aggregate' ||
+							context.kind === 'count' ||
+							context.kind === 'cursor' ||
+							context.kind === 'exists' ||
+							context.kind === 'groupBy' ||
+							context.kind === 'paginate'
+								? `${context.kind} args`
+								: 'query args',
 						table: context.table,
 					},
 				);
@@ -396,7 +407,13 @@ export const zod = <
 					)
 				)
 					return;
-				if (context.kind === 'count' || context.kind === 'exists')
+				// None of these answers rows: counts, booleans, or computed values.
+				if (
+					context.kind === 'aggregate' ||
+					context.kind === 'count' ||
+					context.kind === 'exists' ||
+					context.kind === 'groupBy'
+				)
 					return;
 
 				parseOrThrow(

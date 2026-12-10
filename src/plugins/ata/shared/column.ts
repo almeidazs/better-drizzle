@@ -57,6 +57,44 @@ export const invalidResiduePath = (
 	return null;
 };
 
+const NUMERIC_STRING_TYPES = new Set([
+	'int64',
+	'numeric',
+	'uint64',
+	'unumeric',
+]);
+const ORDERED_STRING_TYPES = new Set([
+	'date',
+	'datetime',
+	'enum',
+	'time',
+	'timestamp',
+	'uuid',
+]);
+
+/** Whether `sum` and `avg` apply: numbers, bigints, and exact decimals. */
+export const isNumericColumn = (column: AnyColumn): boolean => {
+	if ((column as { dimensions?: number }).dimensions) return false;
+	const [type, constraint] = column.dataType.split(' ');
+	return (
+		type === 'number' ||
+		type === 'bigint' ||
+		(type === 'string' && NUMERIC_STRING_TYPES.has(constraint ?? ''))
+	);
+};
+
+/** Whether `min` and `max` apply: numeric, date, and plain or ordered text. */
+export const isOrderedColumn = (column: AnyColumn): boolean => {
+	if ((column as { dimensions?: number }).dimensions) return false;
+	if (isNumericColumn(column)) return true;
+	const [type, constraint] = column.dataType.split(' ');
+	if (type === 'object') return constraint === 'date';
+	return (
+		type === 'string' &&
+		(constraint === undefined || ORDERED_STRING_TYPES.has(constraint))
+	);
+};
+
 // `buuid()` stores bytes but reads and writes UUID strings.
 const sqlTypeIncludes = (column: AnyColumn, token: string) =>
 	(isBinaryUuid(column)
