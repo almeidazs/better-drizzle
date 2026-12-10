@@ -5,6 +5,7 @@ import { better, param } from 'better-drizzle';
 import { defineRelations } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/bun-sqlite';
 import {
+	blob,
 	integer,
 	numeric,
 	real,
@@ -21,6 +22,7 @@ const orders = sqliteTable('orders', {
 	views: numeric('views', { mode: 'bigint' }).notNull(),
 	createdAt: integer('created_at', { mode: 'timestamp' }).notNull(),
 	paid: integer('paid', { mode: 'boolean' }).notNull(),
+	blobBigInt: blob('blob_big_int', { mode: 'bigint' }),
 });
 
 declare const client: Database;
@@ -61,6 +63,12 @@ assert<
 void db.orders.aggregate({ sum: { country: true } });
 // @ts-expect-error min applies to numeric, date, and text fields only.
 void db.orders.aggregate({ min: { paid: true } });
+// @ts-expect-error selecting a valid key must not hide an invalid sibling.
+void db.orders.aggregate({ sum: { quantity: true, paid: true } });
+// @ts-expect-error BLOB storage cannot be aggregated as a SQL bigint.
+void db.orders.aggregate({ sum: { blobBigInt: true } });
+// @ts-expect-error HAVING cannot sum a boolean.
+void db.orders.groupBy({ by: 'country', having: { paid: { sum: 1 } } });
 
 const groups = await db.orders.groupBy({
 	by: ['country'],
@@ -84,3 +92,12 @@ const perField = await db.orders.count({ select: { all: true, weight: true } });
 assert<Equal<typeof perField, { all: number; weight: number }>>();
 const total = await db.orders.count({ where: { paid: true } });
 assert<Equal<typeof total, number>>();
+
+const empty = await db.orders.aggregate({
+	count: {},
+	sum: { quantity: false },
+});
+// @ts-expect-error An empty selection omits the operator.
+void empty.count;
+// @ts-expect-error A disabled selection omits the operator.
+void empty.sum;

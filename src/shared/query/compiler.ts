@@ -235,11 +235,11 @@ const listEncoder = (column: AnyColumn) => {
 };
 
 /** Matches a list param on PostgreSQL; other dialects cannot bind arrays. */
-const compileListParam = (
-	column: AnyColumn,
+export const compileListParam = (
+	column: AnyColumn | SQL,
 	value: Placeholder,
 	dialect: string | undefined,
-	encoder: AnyColumn = column,
+	encoder: AnyColumn | undefined,
 	insensitive = false,
 ) => {
 	if (dialect !== 'pg')
@@ -247,7 +247,7 @@ const compileListParam = (
 			'param() in "in" / "notIn" filters is only supported by PostgreSQL.',
 			dialect,
 		);
-	const list = sql.param(value, listEncoder(encoder));
+	const list = encoder ? sql.param(value, listEncoder(encoder)) : value;
 	return insensitive ? lowerAny(column, list) : sql`${column} = any(${list})`;
 };
 

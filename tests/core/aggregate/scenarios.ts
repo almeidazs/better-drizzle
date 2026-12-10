@@ -497,6 +497,43 @@ export const runAggregateScenarios = (
 				).toEqual([{ country: 'AR' }]);
 			});
 
+			test('compares exact bigint aggregates above the JS safe integer range', async () => {
+				const statement = orders().groupBy({
+					by: 'country',
+					having: { views: { max: { gt: param('minimum') } } },
+				}) as {
+					prepare(): {
+						execute(values: { minimum: bigint }): Promise<unknown>;
+					};
+				};
+				expect(
+					await statement.prepare().execute({ minimum: BIG - 1n }),
+				).toEqual([{ country: 'BR' }]);
+			});
+
+			test('applies offset-only pagination to rows and groups', async () => {
+				expect(
+					await run(
+						orders().aggregate({
+							count: true,
+							orderBy: { id: 'asc' },
+							skip: 4,
+						}),
+					),
+				).toEqual({ count: 1 });
+				const page = orders()
+					.groupBy({
+						by: 'country',
+						orderBy: { count: 'desc' },
+						skip: param('offset'),
+					})
+					.prepare();
+				expect(await page.execute({ offset: 1 })).toEqual([
+					{ country: 'US' },
+					{ country: 'AR' },
+				]);
+			});
+
 			test('returns no rows when nothing matches', async () => {
 				expect(
 					await run(

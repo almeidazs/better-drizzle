@@ -11,7 +11,7 @@ import {
 	text,
 } from 'drizzle-orm/sqlite-core';
 
-import { better } from '../../src';
+import { better, param } from '../../src';
 import { runAggregateScenarios } from './aggregate/scenarios';
 
 const customers = sqliteTable('agg_customers', {
@@ -111,12 +111,13 @@ describe('aggregate and groupBy hooks (sqlite)', () => {
 describe('groupBy reserved field names (sqlite)', () => {
 	test('rejects grouping by a field named after an operator', async () => {
 		const stats = sqliteTable('agg_stats', {
+			all: integer('all'),
 			id: integer('id').primaryKey(),
 			sum: integer('sum').notNull(),
 		});
 		const sqlite = new Database(':memory:');
 		sqlite.exec(
-			'CREATE TABLE agg_stats (id INTEGER PRIMARY KEY NOT NULL, sum INTEGER NOT NULL)',
+			'CREATE TABLE agg_stats (id INTEGER PRIMARY KEY NOT NULL, sum INTEGER NOT NULL, "all" INTEGER)',
 		);
 		const db = better(
 			drizzle({ client: sqlite, relations: defineRelations({ stats }) }),
@@ -133,6 +134,115 @@ describe('groupBy reserved field names (sqlite)', () => {
 		expect(
 			await db.stats.aggregate({ sum: { sum: true }, count: true }),
 		).toEqual({ count: 0, sum: { sum: null } });
+		sqlite.exec('INSERT INTO agg_stats (id, sum) VALUES (1, 2)');
+		expect(await db.stats.count({ select: { all: true } })).toEqual({
+			all: 1,
+		});
 		sqlite.close();
+	});
+});
+
+describe('aggregate edge cases (sqlite)', () => {
+	const seed = () => {
+		const { db, sqlite } = open();
+		sqlite.exec(`
+			INSERT INTO agg_orders VALUES
+				(1, 1, 'BR', 'paid', 12.5, 2, NULL, 9007199254740993, 100, NULL, 1),
+				(2, 1, 'US', 'paid', 4, 2, NULL, 1, 200, NULL, 1)
+		`);
+		return { db, sqlite };
+	};
+
+	test('compares numeric aggregates with exact string and bigint operands', async () => {
+		const { db, sqlite } = seed();
+		try {
+			expect(
+				await db.orders.groupBy({
+					by: 'country',
+					having: { total: { sum: { in: ['12.5'] } } },
+				}),
+			).toEqual([{ country: 'BR' }]);
+			const prepared = db.orders
+				.groupBy({
+					by: 'country',
+					having: { views: { min: { gt: param('minimum') } } },
+				})
+				.prepare();
+			expect(
+				await prepared.execute({ minimum: 9007199254740992n }),
+			).toEqual([{ country: 'BR' }]);
+		} finally {
+			sqlite.close();
+		}
+	});
+
+	test('preserves 64-bit integer aggregate results beyond JS safe integers', async () => {
+		const { db, sqlite } = seed();
+		try {
+			expect(
+				await db.orders.aggregate({
+					max: { views: true },
+					sum: { views: true },
+				}),
+			).toEqual({
+				max: { views: 9007199254740993n },
+				sum: { views: 9007199254740994n },
+			});
+		} finally {
+			sqlite.close();
+		}
+	});
+
+	test('supports offset without limit for rows and groups, including prepared offsets', async () => {
+		const { db, sqlite } = seed();
+		try {
+			expect(
+				await db.orders.aggregate({
+					count: true,
+					orderBy: { country: 'asc' },
+					skip: 1,
+				}),
+			).toEqual({ count: 1 });
+			const prepared = db.orders
+				.groupBy({
+					by: 'country',
+					orderBy: { country: 'asc' },
+					skip: param('offset'),
+				})
+				.prepare();
+			expect(await prepared.execute({ offset: 1 })).toEqual([
+				{ country: 'US' },
+			]);
+			await expect(
+				prepared.execute({ offset: -1 }),
+			).rejects.toMatchObject({
+				code: 'INVALID_ARGS',
+			});
+		} finally {
+			sqlite.close();
+		}
+	});
+
+	test('rejects invalid group sort directions and unknown inherited column names', async () => {
+		const { db, sqlite } = seed();
+		try {
+			await expect(
+				Promise.resolve(
+					db.orders.groupBy({
+						by: 'country',
+						orderBy: { country: 'sideways' },
+					} as never),
+				),
+			).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+			await expect(
+				Promise.resolve(
+					db.orders.count({
+						select: { constructor: true },
+					} as never),
+				),
+			).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+		} finally {
+			sqlite.close();
+		}
 	});
 });

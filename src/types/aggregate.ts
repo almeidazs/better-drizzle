@@ -1,8 +1,10 @@
 import type { BetterMeta, QueryArgs, WhereArg } from './query';
 import type {
 	AnySchema,
+	ArrayWhereField,
 	Bindable,
 	ComparableFilter,
+	IsPgArrayColumn,
 	NonNullish,
 	ScalarKeysFor,
 	ScalarWhereField,
@@ -39,7 +41,13 @@ type ColumnDataType<
 	Name extends TableKey<Schema>,
 	Key,
 > = Key extends keyof TableFor<Schema, Name>
-	? DataTypeOf<TableFor<Schema, Name>[Key]>
+	? IsPgArrayColumn<TableFor<Schema, Name>[Key]> extends true
+		? never
+		: TableFor<Schema, Name>[Key] extends {
+					_: { dataType: `bigint${string}`; driverParam: Uint8Array };
+			  }
+			? never
+			: DataTypeOf<TableFor<Schema, Name>[Key]>
 	: never;
 
 type KeysOfDataType<
@@ -47,13 +55,13 @@ type KeysOfDataType<
 	Name extends TableKey<Schema>,
 	DataType,
 > = {
-	[K in ScalarKeysFor<Schema, Name>]: ColumnDataType<
-		Schema,
-		Name,
-		K
-	> extends DataType
-		? K
-		: never;
+	[K in ScalarKeysFor<Schema, Name>]: [
+		ColumnDataType<Schema, Name, K>,
+	] extends [never]
+		? never
+		: ColumnDataType<Schema, Name, K> extends DataType
+			? K
+			: never;
 }[ScalarKeysFor<Schema, Name>];
 
 /** Columns `sum` and `avg` accept: numbers, bigints, and decimals. */
@@ -83,7 +91,7 @@ export type CountSelection<
 	Schema extends AnySchema,
 	Name extends TableKey<Schema>,
 > = { all?: boolean } & {
-	[K in ScalarKeysFor<Schema, Name>]?: boolean | 'distinct';
+	[K in Exclude<ScalarKeysFor<Schema, Name>, 'all'>]?: boolean | 'distinct';
 };
 
 /** The operators shared by `aggregate()` and `groupBy()`. */
@@ -129,14 +137,36 @@ export type AggregateArgs<
 	AggregateOperators<Schema, Name>;
 
 /** A comparison on an aggregate value in `having`. */
-export type AggregateFilter<T> = Bindable<T> | ComparableFilter<T> | null;
+export type AggregateFilter<T> =
+	| Bindable<T>
+	| null
+	| (Omit<ComparableFilter<T>, 'equals' | 'not'> & {
+			equals?: Bindable<T> | null;
+			not?: AggregateFilter<T>;
+	  });
 
-type HavingAggregates<T> = {
+type HavingAggregates<T, DataType> = {
 	count?: AggregateFilter<number>;
-	sum?: AggregateFilter<T>;
-	avg?: AggregateFilter<number | string>;
-	min?: AggregateFilter<T>;
-	max?: AggregateFilter<T>;
+	sum?: [DataType] extends [never]
+		? never
+		: DataType extends NumericDataType
+			? AggregateFilter<number | bigint | string>
+			: never;
+	avg?: [DataType] extends [never]
+		? never
+		: DataType extends NumericDataType
+			? AggregateFilter<number | string>
+			: never;
+	min?: [DataType] extends [never]
+		? never
+		: DataType extends OrderedDataType
+			? AggregateFilter<T>
+			: never;
+	max?: [DataType] extends [never]
+		? never
+		: DataType extends OrderedDataType
+			? AggregateFilter<T>
+			: never;
 };
 
 /**
@@ -157,13 +187,22 @@ export type GroupByHaving<
 	NOT?: GroupByHaving<Schema, Name> | GroupByHaving<Schema, Name>[];
 	count?: AggregateFilter<number>;
 } & {
-	[K in GroupableKeysFor<Schema, Name>]?:
-		| ScalarWhereField<SelectModelFor<Schema, Name>[K]>
+	[
+		K in Exclude<
+			ScalarKeysFor<Schema, Name>,
+			'AND' | 'OR' | 'NOT' | 'count'
+		>
+	]?:
+		| (K extends GroupableKeysFor<Schema, Name>
+				? IsPgArrayColumn<
+						TableFor<Schema, Name>[K & keyof TableFor<Schema, Name>]
+					> extends true
+					? ArrayWhereField<SelectModelFor<Schema, Name>[K]>
+					: ScalarWhereField<SelectModelFor<Schema, Name>[K]>
+				: never)
 		| HavingAggregates<
-				| NonNullish<SelectModelFor<Schema, Name>[K]>
-				| number
-				| bigint
-				| string
+				NonNullish<SelectModelFor<Schema, Name>[K]>,
+				ColumnDataType<Schema, Name, K>
 		  >;
 };
 
@@ -244,24 +283,31 @@ type OperatorResult<
 	Operator extends 'avg' | 'max' | 'min' | 'sum',
 > = Args extends { [P in Operator]: infer Selection }
 	? Selection extends object
-		? {
-				[P in Operator]: {
-					[K in SelectedKeys<Selection>]:
-						| (Operator extends 'sum'
-								? SumValue<ColumnDataType<Schema, Name, K>>
-								: Operator extends 'avg'
-									? AvgValue<ColumnDataType<Schema, Name, K>>
-									: K extends keyof SelectModelFor<
-												Schema,
-												Name
-										  >
-										? NonNullish<
-												SelectModelFor<Schema, Name>[K]
+		? [SelectedKeys<Selection>] extends [never]
+			? unknown
+			: {
+					[P in Operator]: {
+						[K in SelectedKeys<Selection>]:
+							| (Operator extends 'sum'
+									? SumValue<ColumnDataType<Schema, Name, K>>
+									: Operator extends 'avg'
+										? AvgValue<
+												ColumnDataType<Schema, Name, K>
 											>
-										: never)
-						| null;
-				};
-			}
+										: K extends keyof SelectModelFor<
+													Schema,
+													Name
+											  >
+											? NonNullish<
+													SelectModelFor<
+														Schema,
+														Name
+													>[K]
+												>
+											: never)
+							| null;
+					};
+				}
 		: unknown
 	: unknown;
 
@@ -269,7 +315,9 @@ type CountResult<Args> = Args extends { count: infer Count }
 	? Count extends true
 		? { count: number }
 		: Count extends object
-			? { count: { [K in SelectedKeys<Count>]: number } }
+			? [SelectedKeys<Count>] extends [never]
+				? unknown
+				: { count: { [K in SelectedKeys<Count>]: number } }
 			: unknown
 	: unknown;
 
@@ -278,7 +326,8 @@ export type AggregateResult<
 	Schema extends AnySchema,
 	Name extends TableKey<Schema>,
 	Args,
-> = CountResult<Args> &
+> = Record<never, never> &
+	CountResult<Args> &
 	OperatorResult<Schema, Name, Args, 'sum'> &
 	OperatorResult<Schema, Name, Args, 'avg'> &
 	OperatorResult<Schema, Name, Args, 'min'> &

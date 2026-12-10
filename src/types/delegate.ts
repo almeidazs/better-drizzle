@@ -1026,11 +1026,16 @@ type ArgsCheck<Args, Base> = [Base] extends [Args]
 				[
 					K in Extract<
 						keyof Args,
+						| 'avg'
+						| 'count'
 						| 'create'
 						| 'data'
 						| 'include'
+						| 'max'
+						| 'min'
 						| 'orderBy'
 						| 'select'
+						| 'sum'
 						| 'update'
 						| 'where'
 					>

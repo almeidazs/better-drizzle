@@ -1,3 +1,5 @@
+import { describe, expect, test } from 'bun:test';
+
 import { defineRelations, sql } from 'drizzle-orm';
 import { drizzle as nodePostgres } from 'drizzle-orm/node-postgres';
 import {
@@ -9,12 +11,13 @@ import {
 	pgTable,
 	text,
 	timestamp,
+	uuid,
 } from 'drizzle-orm/pg-core';
 import { drizzle as postgresJs } from 'drizzle-orm/postgres-js';
 import { Pool } from 'pg';
 import postgres from 'postgres';
 
-import { better } from '../../src';
+import { better, param } from '../../src';
 import { runAggregateScenarios } from './aggregate/scenarios';
 
 const customers = pgTable('agg_customers', {
@@ -84,6 +87,53 @@ runAggregateScenarios(
 	},
 	Boolean(DATABASE_URL),
 );
+
+describe.skipIf(!DATABASE_URL)('PostgreSQL aggregate types', () => {
+	test('aggregates UUID extrema and binds aggregate lists', async () => {
+		const events = pgTable('aggregate_uuid_events', {
+			id: uuid('id'),
+			bucket: text('bucket').notNull(),
+			at: timestamp('at', { mode: 'date' }),
+		});
+		const pool = new Pool({ connectionString: DATABASE_URL, max: 1 });
+		try {
+			const db = better(
+				nodePostgres({
+					client: pool,
+					relations: defineRelations({ events }),
+				}),
+			);
+			const low = '00000000-0000-0000-0000-000000000002';
+			const high = '00000000-0000-0000-0000-000000000010';
+			const at = new Date('2025-01-01T00:00:00.000Z');
+			await pool.query(`CREATE TEMP TABLE aggregate_uuid_events (id uuid, bucket text, at timestamp);
+			INSERT INTO aggregate_uuid_events VALUES ('${high}', 'a', '2025-01-01'), ('${low}', 'a', NULL), (NULL, 'b', NULL)`);
+			expect(
+				await db.events.aggregate({
+					min: { id: true },
+					max: { id: true },
+					take: 3,
+				}),
+			).toEqual({ min: { id: low }, max: { id: high } });
+			const statement = db.events
+				.groupBy({
+					by: 'bucket',
+					having: {
+						at: { max: { in: param('dates') } },
+						id: { min: low },
+					},
+					orderBy: { max: { id: 'asc' } },
+				})
+				.prepare();
+			expect(await statement.execute({ dates: [at] })).toEqual([
+				{ bucket: 'a' },
+			]);
+			expect(await statement.execute({ dates: [] })).toEqual([]);
+		} finally {
+			await pool.end();
+		}
+	});
+});
 
 runAggregateScenarios(
 	'postgres-js',
