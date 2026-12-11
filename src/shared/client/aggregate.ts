@@ -328,6 +328,8 @@ const rootPredicate = <Schema extends AnySchema, Meta>(
 
 const SUBSET_ALIAS = '__better_aggregate';
 const SUBSET_CONSTANT = EMPTY_FIELD.as(EMPTY_SELECTION);
+// Prefix projection keys so user columns cannot shadow Subquery properties.
+const subsetKey = (key: string) => `$${key}`;
 
 // SQLite and MySQL require LIMIT before OFFSET. These limits read the
 // remainder of the result set, including when OFFSET is a placeholder.
@@ -350,7 +352,11 @@ const subsetFields = (runtime: TableRuntime, args: Args) => {
 		for (const key in selection)
 			if (key !== 'all' || operator !== 'count')
 				if (selection[key] !== undefined && selection[key] !== false) {
-					fields[key] ??= columnOf(runtime, 'aggregate', key);
+					fields[subsetKey(key)] ??= columnOf(
+						runtime,
+						'aggregate',
+						key,
+					);
 					hasFields = true;
 				}
 	}
@@ -429,7 +435,7 @@ const buildAggregate = <Schema extends AnySchema, Meta>(
 		'aggregate',
 		args,
 		fields,
-		(key) => rows[key] as SQLWrapper,
+		(key) => rows[subsetKey(key)] as SQLWrapper,
 	);
 	const empty = ensureSelection(fields);
 	let query = (

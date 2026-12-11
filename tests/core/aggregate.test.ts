@@ -143,6 +143,33 @@ describe('groupBy reserved field names (sqlite)', () => {
 });
 
 describe('aggregate edge cases (sqlite)', () => {
+	test('projects columns whose keys overlap Drizzle subquery properties', async () => {
+		const records = sqliteTable('agg_subquery_keys', {
+			_: integer('quantity'),
+			getSQL: integer('score'),
+		});
+		const sqlite = new Database(':memory:');
+		try {
+			sqlite.exec(
+				'CREATE TABLE agg_subquery_keys (quantity INTEGER, score INTEGER); INSERT INTO agg_subquery_keys VALUES (2, 3)',
+			);
+			const db = better(
+				drizzle({
+					client: sqlite,
+					relations: defineRelations({ records }),
+				}),
+			);
+			expect(
+				await db.records.aggregate({
+					sum: { _: true, getSQL: true },
+					take: 1,
+				}),
+			).toEqual({ sum: { _: 2, getSQL: 3 } });
+		} finally {
+			sqlite.close();
+		}
+	});
+
 	const seed = () => {
 		const { db, sqlite } = open();
 		sqlite.exec(`
