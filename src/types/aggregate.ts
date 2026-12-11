@@ -262,11 +262,33 @@ export type GroupByArgs<
 	comment?: string;
 } & AggregateOperators<Schema, Name>;
 
+type SelectionFlag = true | 'distinct';
 type SelectedKeys<Selection> = {
-	[K in keyof Selection]-?: Selection[K] extends true | 'distinct'
-		? K
-		: never;
+	[K in keyof Selection]-?: Selection[K] extends SelectionFlag ? K : never;
 }[keyof Selection];
+type PossibleKeys<Selection> = {
+	[K in keyof Selection]-?: Extract<Selection[K], SelectionFlag> extends never
+		? never
+		: K;
+}[keyof Selection];
+
+type SelectedFields<Selection, Values> = {
+	[
+		K in keyof (Pick<Values, SelectedKeys<Selection> & keyof Values> &
+			Partial<
+				Pick<
+					Values,
+					Exclude<PossibleKeys<Selection>, SelectedKeys<Selection>> &
+						keyof Values
+				>
+			>)
+	]: Values[K & keyof Values];
+};
+
+type CountFields<Selection> = SelectedFields<
+	Selection,
+	Record<keyof Selection, number>
+>;
 
 type SumValue<DataType> = DataType extends `bigint${string}`
 	? bigint
@@ -276,49 +298,79 @@ type SumValue<DataType> = DataType extends `bigint${string}`
 
 type AvgValue<DataType> = DataType extends `number${string}` ? number : string;
 
+type OperatorValues<
+	Schema extends AnySchema,
+	Name extends TableKey<Schema>,
+	Operator extends 'avg' | 'max' | 'min' | 'sum',
+	Selection,
+> = {
+	[K in keyof Selection]:
+		| (Operator extends 'sum'
+				? SumValue<ColumnDataType<Schema, Name, K>>
+				: Operator extends 'avg'
+					? AvgValue<ColumnDataType<Schema, Name, K>>
+					: K extends keyof SelectModelFor<Schema, Name>
+						? NonNullish<SelectModelFor<Schema, Name>[K]>
+						: never)
+		| null;
+};
+
 type OperatorResult<
 	Schema extends AnySchema,
 	Name extends TableKey<Schema>,
 	Args,
 	Operator extends 'avg' | 'max' | 'min' | 'sum',
-> = Args extends { [P in Operator]: infer Selection }
-	? Selection extends object
-		? [SelectedKeys<Selection>] extends [never]
-			? unknown
-			: {
-					[P in Operator]: {
-						[K in SelectedKeys<Selection>]:
-							| (Operator extends 'sum'
-									? SumValue<ColumnDataType<Schema, Name, K>>
-									: Operator extends 'avg'
-										? AvgValue<
-												ColumnDataType<Schema, Name, K>
-											>
-										: K extends keyof SelectModelFor<
-													Schema,
-													Name
-											  >
-											? NonNullish<
-													SelectModelFor<
-														Schema,
-														Name
-													>[K]
-												>
-											: never)
-							| null;
-					};
-				}
-		: unknown
+> = Operator extends keyof Args
+	? OperatorSelectionResult<
+			Operator,
+			Args[Operator],
+			Extract<Args[Operator], object>,
+			OperatorValues<
+				Schema,
+				Name,
+				Operator,
+				Extract<Args[Operator], object>
+			>
+		>
 	: unknown;
 
-type CountResult<Args> = Args extends { count: infer Count }
-	? Count extends true
-		? { count: number }
-		: Count extends object
-			? [SelectedKeys<Count>] extends [never]
-				? unknown
-				: { count: { [K in SelectedKeys<Count>]: number } }
-			: unknown
+type OperatorSelectionResult<
+	Key extends string,
+	Original,
+	Selection,
+	Values,
+> = [Selection] extends [never]
+	? unknown
+	: [PossibleKeys<Selection>] extends [never]
+		? unknown
+		: [Original] extends [object]
+			? [SelectedKeys<Selection>] extends [never]
+				? Partial<Record<Key, SelectedFields<Selection, Values>>>
+				: Record<Key, SelectedFields<Selection, Values>>
+			: Partial<Record<Key, SelectedFields<Selection, Values>>>;
+
+type CountValue<Count> = Count extends true
+	? number
+	: Count extends object
+		? [PossibleKeys<Count>] extends [never]
+			? never
+			: CountFields<Count>
+		: never;
+
+type CountCanBeOmitted<Count> = Count extends true
+	? false
+	: Count extends object
+		? [SelectedKeys<Count>] extends [never]
+			? true
+			: false
+		: true;
+
+type CountResult<Args> = 'count' extends keyof Args
+	? [CountValue<Args['count']>] extends [never]
+		? unknown
+		: true extends CountCanBeOmitted<Args['count']>
+			? { count?: CountValue<Args['count']> }
+			: { count: CountValue<Args['count']> }
 	: unknown;
 
 /** Result of `aggregate()`, inferred from the selected operators. */
@@ -351,8 +403,14 @@ export type GroupByResult<
 } & AggregateResult<Schema, Name, Args>;
 
 /** Result of `count()`: a number, or one count per selected key. */
-export type CountResultFor<Args> = Args extends { select: infer Selection }
-	? Selection extends object
-		? { [K in SelectedKeys<Selection>]: number }
-		: number
+export type CountResultFor<Args> = [Args] extends [never]
+	? number
+	: Args extends unknown
+		? 'select' extends keyof Args
+			? CountSelectValue<Args['select']>
+			: number
+		: never;
+
+type CountSelectValue<Selection> = Selection extends object
+	? CountFields<Selection>
 	: number;

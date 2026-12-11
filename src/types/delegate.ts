@@ -1626,7 +1626,7 @@ export type BetterDrizzleModelDelegate<
 			import('./query').CountArgs<Schema, Name, Meta>,
 			Plugins,
 			'count'
-		>,
+		> = never,
 	>(
 		args?: Args &
 			NoInfer<

@@ -92,6 +92,33 @@ const perField = await db.orders.count({ select: { all: true, weight: true } });
 assert<Equal<typeof perField, { all: number; weight: number }>>();
 const total = await db.orders.count({ where: { paid: true } });
 assert<Equal<typeof total, number>>();
+const unfiltered = await db.orders.count();
+assert<Equal<typeof unfiltered, number>>();
+
+declare const enabled: boolean;
+declare const optionalSelect: { all: true } | undefined;
+const dynamic = await db.orders.count({
+	select: { all: true, weight: enabled },
+});
+assert<Equal<typeof dynamic, { all: number; weight?: number }>>();
+const optional = await db.orders.count({ select: optionalSelect });
+assert<Equal<typeof optional, number | { all: number }>>();
+
+const dynamicAggregate = await db.orders.aggregate({
+	count: enabled,
+	sum: { quantity: enabled },
+	max: { country: true, createdAt: enabled },
+});
+assert<Equal<typeof dynamicAggregate.count, number | undefined>>();
+assert<
+	Equal<typeof dynamicAggregate.sum, { quantity?: number | null } | undefined>
+>();
+assert<
+	Equal<
+		typeof dynamicAggregate.max,
+		{ country: string | null; createdAt?: Date | null }
+	>
+>();
 
 const empty = await db.orders.aggregate({
 	count: {},
