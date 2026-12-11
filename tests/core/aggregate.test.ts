@@ -203,6 +203,34 @@ describe('aggregate edge cases (sqlite)', () => {
 		}
 	});
 
+	test('rejects invalid numeric bounds instead of matching zero sums', async () => {
+		const { db, sqlite } = seed();
+		try {
+			sqlite.exec('UPDATE agg_orders SET total = 0');
+			await expect(
+				Promise.resolve(
+					db.orders.groupBy({
+						by: 'country',
+						having: { total: { sum: 'typo' } },
+					}),
+				),
+			).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+			const prepared = db.orders
+				.groupBy({
+					by: 'country',
+					having: { total: { sum: param('total') } },
+				})
+				.prepare();
+			await expect(
+				prepared.execute({ total: 'typo' }),
+			).rejects.toMatchObject({
+				code: 'INVALID_ARGS',
+			});
+		} finally {
+			sqlite.close();
+		}
+	});
+
 	test('preserves 64-bit integer aggregate results beyond JS safe integers', async () => {
 		const { db, sqlite } = seed();
 		try {

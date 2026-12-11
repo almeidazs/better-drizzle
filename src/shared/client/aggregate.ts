@@ -477,26 +477,128 @@ const buildCountSelect = <Schema extends AnySchema, Meta>(
 };
 
 type FilterOperand = {
-	decimalType?: SQL;
+	decimalType?: SQL | 'wide';
 	encoder?: AnyColumn;
 	expression: SQL;
 	numeric?: boolean;
 };
 
-const encodeValue = (operand: FilterOperand, value: unknown) => {
-	if (operand.decimalType && value !== null)
-		return sql`cast(${value} as ${operand.decimalType})`;
-	// In SQLite aggregates have no column affinity. Cast the operand, so a
-	// decimal string compares numerically without rounding it through Number.
+const DECIMAL_INPUT = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i;
+
+/** MySQL can compare 65 integer digits and 30 fractional digits separately. */
+const mysqlDecimalParts = (value: unknown) => {
 	if (
-		operand.numeric &&
+		typeof value !== 'string' &&
 		typeof value !== 'number' &&
 		typeof value !== 'bigint'
 	)
-		return sql`cast(${value} as numeric)`;
+		return;
+	const match = DECIMAL_INPUT.exec(String(value).trim());
+	if (!match) return;
+	const [, sign, whole = '', fraction = '', exponent = '0'] = match;
+	const mantissa = whole + fraction;
+	if (!mantissa.length) return;
+	const digits = mantissa.replace(/^0+/, '');
+	if (!digits) return ['0', '0'] as const;
+	const point =
+		whole.length + Number(exponent) - (mantissa.length - digits.length);
+	if (point > 65 || point < -29) return;
+	const decimal = (
+		point <= 0 ? '0'.repeat(-point) + digits : digits.slice(point)
+	).replace(/0+$/, '');
+	if (decimal.length > 30) return;
+	const integer =
+		point <= 0 ? '0' : digits.slice(0, point).padEnd(point, '0');
+	return [`${sign}${integer}`, `${sign}0.${decimal || '0'}`] as const;
+};
+
+const checkedDecimalParts = (
+	runtime: TableRuntime,
+	field: string,
+	value: unknown,
+) => {
+	const decimal = mysqlDecimalParts(value);
+	if (decimal) return decimal;
+	throw invalidArgs(
+		runtime,
+		'groupBy',
+		`Invalid decimal bound for "${field}". MySQL comparisons support up to 65 integer and 30 fractional digits.`,
+		{ field },
+	);
+};
+
+const wideDecimalValue = (
+	runtime: TableRuntime,
+	field: string,
+	value: unknown,
+) => {
+	if (value instanceof Placeholder)
+		return sql`(cast(${sql.param(value, { mapToDriverValue: (input) => checkedDecimalParts(runtime, field, input)[0] })} as decimal(65,0)), cast(${sql.param(value, { mapToDriverValue: (input) => checkedDecimalParts(runtime, field, input)[1] })} as decimal(30,30)))`;
+	const [integer, fraction] =
+		value === null
+			? [null, null]
+			: checkedDecimalParts(runtime, field, value);
+	return sql`(cast(${integer} as decimal(65,0)), cast(${fraction} as decimal(30,30)))`;
+};
+
+const checkedNumericBound = (
+	runtime: TableRuntime,
+	field: string,
+	value: unknown,
+	mysql: boolean,
+) => {
+	if (value === null) return value;
+	if (mysql) {
+		checkedDecimalParts(runtime, field, value);
+		return String(value);
+	}
+	if (
+		(typeof value === 'number' && !Number.isNaN(value)) ||
+		typeof value === 'bigint'
+	)
+		return value;
+	const match =
+		typeof value === 'string'
+			? DECIMAL_INPUT.exec(value.trim())
+			: undefined;
+	if (match?.[2] || match?.[3]) return value;
+	throw invalidArgs(
+		runtime,
+		'groupBy',
+		`Invalid numeric bound for "${field}".`,
+		{ field },
+	);
+};
+
+const encodeValue = (
+	runtime: TableRuntime,
+	field: string,
+	operand: FilterOperand,
+	value: unknown,
+) => {
+	if (operand.decimalType === 'wide')
+		return wideDecimalValue(runtime, field, value);
+	if (operand.decimalType || operand.numeric) {
+		const mysql = operand.decimalType !== undefined;
+		const bound =
+			value instanceof Placeholder
+				? sql.param(value, {
+						mapToDriverValue: (input) =>
+							checkedNumericBound(runtime, field, input, mysql),
+					})
+				: checkedNumericBound(runtime, field, value, mysql);
+		if (operand.decimalType)
+			return sql`cast(${bound} as ${operand.decimalType})`;
+		// In SQLite aggregates have no column affinity. Cast the operand, so a
+		// decimal string compares numerically without rounding it through Number.
+		return typeof bound === 'number' || typeof bound === 'bigint'
+			? bound
+			: sql`cast(${bound} as numeric)`;
+	}
 	return operand.encoder ? sql.param(value, operand.encoder) : value;
 };
 
+const MYSQL_DECIMAL = sql`decimal(65,30)`;
 /** MySQL compares DECIMAL/BIGINT with strings as doubles unless explicitly cast. */
 const mysqlDecimalType = (column: AnyColumn, operator: Operator) => {
 	if (column.columnType.startsWith('MySqlDecimal')) {
@@ -504,15 +606,13 @@ const mysqlDecimalType = (column: AnyColumn, operator: Operator) => {
 			precision?: number;
 			scale?: number;
 		};
-		// SUM widens DECIMAL by up to 22 digits. Keep room for the integer
-		// part even when the declared column already uses all 65 digits.
+		// SUM widens DECIMAL by up to 22 digits. A fixed cast would round
+		// fractional bounds or saturate when the whole part needs 35+ digits.
 		const integerDigits = precision - scale + (operator === 'sum' ? 22 : 0);
-		const resultScale = Math.max(scale, Math.min(30, 65 - integerDigits));
-		return sql.raw(`decimal(65,${resultScale})`);
+		return integerDigits >= 35 ? 'wide' : MYSQL_DECIMAL;
 	}
 	if (column.columnType.startsWith('MySqlBigInt')) {
-		if (operator === 'sum') return sql`decimal(65,23)`;
-		return sql`decimal(65,30)`;
+		return operator === 'sum' ? 'wide' : MYSQL_DECIMAL;
 	}
 };
 
@@ -525,9 +625,14 @@ const compileAggregateFilter = (
 	field: string,
 ): SQL | undefined => {
 	if (value === undefined) return;
-	const { expression: left } = operand;
-	if (value === null) return isNull(left);
-	if (!isLiteralObject(value)) return eq(left, encodeValue(operand, value));
+	const { expression } = operand;
+	if (value === null) return isNull(expression);
+	const left =
+		operand.decimalType === 'wide'
+			? sql`(truncate(${expression}, 0), mod(${expression}, 1))`
+			: expression;
+	if (!isLiteralObject(value))
+		return eq(left, encodeValue(runtime, field, operand, value));
 
 	const conditions: SQL[] = [];
 	for (const key in value) {
@@ -537,21 +642,29 @@ const compileAggregateFilter = (
 			case 'equals':
 				conditions.push(
 					entry === null
-						? isNull(left)
-						: eq(left, encodeValue(operand, entry)),
+						? isNull(expression)
+						: eq(left, encodeValue(runtime, field, operand, entry)),
 				);
 				break;
 			case 'lt':
-				conditions.push(lt(left, encodeValue(operand, entry)));
+				conditions.push(
+					lt(left, encodeValue(runtime, field, operand, entry)),
+				);
 				break;
 			case 'lte':
-				conditions.push(lte(left, encodeValue(operand, entry)));
+				conditions.push(
+					lte(left, encodeValue(runtime, field, operand, entry)),
+				);
 				break;
 			case 'gt':
-				conditions.push(gt(left, encodeValue(operand, entry)));
+				conditions.push(
+					gt(left, encodeValue(runtime, field, operand, entry)),
+				);
 				break;
 			case 'gte':
-				conditions.push(gte(left, encodeValue(operand, entry)));
+				conditions.push(
+					gte(left, encodeValue(runtime, field, operand, entry)),
+				);
 				break;
 			case 'in':
 			case 'notIn': {
@@ -572,7 +685,9 @@ const compileAggregateFilter = (
 						`Invalid value for filter operator "${key}" on field "${field}": having lists take an array.`,
 						{ field, operator: key },
 					);
-				const list = entry.map((item) => encodeValue(operand, item));
+				const list = entry.map((item) =>
+					encodeValue(runtime, field, operand, item),
+				);
 				conditions.push(
 					key === 'in' ? inArray(left, list) : notInArray(left, list),
 				);
