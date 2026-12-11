@@ -105,7 +105,9 @@ export type ExplainOptions = {
  * explain and will throw if `.explain()` is called on their results.
  */
 export type ExplainOperation =
+	| 'aggregate'
 	| 'count'
+	| 'groupBy'
 	| 'cursor'
 	| 'exists'
 	| 'findFirst'

@@ -17,7 +17,7 @@ Use plugin hooks to change write data, short-circuit reads, or observe operation
 | `beforeCreate` | `create`, `createMany`, `upsert`, `upsertMany` | any value except `undefined` replaces `data` |
 | `beforeUpdate` | `update`, `updateMany`, `updateEach` | any value except `undefined` replaces `data` |
 | `beforeDelete` | `delete`, `deleteMany` | any value except `undefined` skips the database call and becomes the result |
-| `beforeQuery` | `findMany`, `findFirst`, `findOne`, `findUnique`, `count`, `exists`, `paginate`, `cursor` | any value except `undefined` skips the database call and becomes the result |
+| `beforeQuery` | `findMany`, `findFirst`, `findOne`, `findUnique`, `count`, `exists`, `paginate`, `cursor`, `aggregate`, `groupBy` | any value except `undefined` skips the database call and becomes the result |
 | `afterCreate` / `afterUpdate` / `afterDelete` / `afterQuery` | same kinds as the matching before hook | ignored |
 | `beforeTransaction`, `afterTransactionCommit`, `afterTransactionRollback`, `onTransactionError` | `transaction(...)` | ignored |
 | `beforeRaw`, `afterRaw`, `onRawError` | `$raw`, `$executeRaw`, `$rawUnsafe` | ignored |

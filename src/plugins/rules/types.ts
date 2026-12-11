@@ -53,10 +53,11 @@ export type MaybeArray<T> = T | readonly T[];
 /**
  * The set of Better Drizzle operations that the rules plugin can intercept.
  *
- * This includes all CRUD operations, pagination, raw SQL, transactions,
- * and explain.
+ * This includes all CRUD operations, pagination, aggregates, raw SQL,
+ * transactions, and explain.
  */
 export type RulesOperation =
+	| 'aggregate'
 	| 'findMany'
 	| 'findFirst'
 	| 'findOne'
@@ -73,6 +74,7 @@ export type RulesOperation =
 	| 'upsertMany'
 	| 'count'
 	| 'exists'
+	| 'groupBy'
 	| 'paginate'
 	| 'cursor'
 	| 'raw'
@@ -312,18 +314,23 @@ export type RulesPluginOptions<
 	/**
 	 * Requires an explicit `limit` / `take` on the specified operations.
 	 *
-	 * Defaults to checking only `findMany`.
+	 * Defaults to checking only `findMany`. Add `'groupBy'` to also require
+	 * `take` on grouped reads.
 	 */
 	requireExplicitLimit?: RuleSetting<
 		ModelRuleScope<TModel> & {
-			operations?: readonly Extract<RulesOperation, 'findMany'>[];
+			operations?: readonly Extract<
+				RulesOperation,
+				'findMany' | 'groupBy'
+			>[];
 		}
 	>;
 
 	/**
 	 * Rejects operations where the resolved `limit` exceeds `value`.
 	 *
-	 * Defaults to checking `findMany`, `paginate`, and `cursor`.
+	 * Defaults to checking `findMany`, `paginate`, and `cursor`. Add
+	 * `'groupBy'` to also cap `take` on grouped reads.
 	 */
 	maxLimit?: RuleSetting<
 		ModelRuleScope<TModel> & {
@@ -762,17 +769,19 @@ export type RulesPluginOptions<
 	// ---------------------------------------------------------------------------
 
 	/**
-	 * Requires `where` for aggregate operations (count, sum, avg, etc.).
+	 * Requires `where` for `aggregate` and `groupBy` operations, so a
+	 * full-table aggregate is a deliberate choice. Only a missing `where` is
+	 * a violation; pair it with `noEmptyWhere` to also catch `where: {}`.
 	 */
 	requireWhereForAggregate?: RuleSetting<ModelRuleScope<TModel>>;
 
 	/**
-	 * Requires `limit` / `take` for `groupBy` operations.
+	 * Requires `take` for `groupBy` operations.
 	 */
 	requireLimitForGroupBy?: RuleSetting<ModelRuleScope<TModel>>;
 
 	/**
-	 * Limits the maximum `limit` for `groupBy` operations.
+	 * Rejects `groupBy` operations whose `take` exceeds `value`.
 	 */
 	maxGroupByLimit?: RuleSetting<
 		ModelRuleScope<TModel> & {
@@ -781,7 +790,9 @@ export type RulesPluginOptions<
 	>;
 
 	/**
-	 * Requires `orderBy` when `limit` is used with `groupBy`.
+	 * Requires `orderBy` when `take` or `skip` is used with `groupBy`, so the
+	 * page of groups is deterministic. The core runtime also rejects this
+	 * combination; the rule reports it earlier and at a configurable level.
 	 */
 	requireOrderByForGroupByLimit?: RuleSetting<ModelRuleScope<TModel>>;
 

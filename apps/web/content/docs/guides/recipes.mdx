@@ -267,15 +267,40 @@ create index posts_title_fts on posts using gin (to_tsvector('english', title));
 
 ## Aggregates and `GROUP BY`
 
-The delegate API has `count` and `exists`, but no `groupBy` or `sum`. Aggregates read better as SQL, and `$raw` keeps them typed and parameterized:
+`groupBy` counts and sums per group, typed from the columns:
+
+```ts tab="better-drizzle" tab-group="orm"
+const totals = await client.posts.groupBy({
+	by: ['authorId'],
+	where: { published: true },
+	count: true,
+	orderBy: { count: 'desc' },
+});
+// [{ authorId: 7, count: 12 }, ...]
+```
+
+```ts tab="Drizzle" tab-group="orm"
+import { count, desc, eq } from 'drizzle-orm';
+
+const totals = await db
+	.select({ authorId: posts.authorId, count: count() })
+	.from(posts)
+	.where(eq(posts.published, true))
+	.groupBy(posts.authorId)
+	.orderBy(desc(count()));
+```
+
+See [Aggregations](/docs/querying/aggregations) for `sum`, `avg`, `min`, `max`, and `having`.
+
+Grouping by an expression, such as a month, needs SQL. `$raw` keeps it typed and parameterized:
 
 ```ts
-const totals = await client.$raw<{ authorId: number; posts: number }>`
-	select author_id as "authorId", count(*)::int as posts
+const perMonth = await client.$raw<{ month: string; posts: number }>`
+	select to_char(created_at, 'YYYY-MM') as month, count(*)::int as posts
 	from posts
 	where published = ${true}
-	group by author_id
-	order by posts desc
+	group by month
+	order by month
 `;
 ```
 

@@ -1,3 +1,4 @@
+export * from './aggregate';
 export * from './database';
 export * from './delegate';
 export * from './explain';

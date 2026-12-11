@@ -1,4 +1,11 @@
 import type {
+	AggregateArgs,
+	AggregateResult,
+	CountResultFor,
+	GroupByArgs,
+	GroupByResult,
+} from './aggregate';
+import type {
 	CursorPaginationResult,
 	OffsetPaginationResult,
 } from './database';
@@ -35,6 +42,8 @@ import type { AnySchema, TableFor, TableKey } from './utils';
 
 /** Action names for query (read) operations. */
 export type QueryHookAction =
+	| 'aggregate'
+	| 'groupBy'
 	| 'findMany'
 	| 'findFirst'
 	| 'findOne'
@@ -291,31 +300,47 @@ type QueryHookArgsForAction<
 	Meta,
 	Plugins extends readonly AnyPlugin[],
 	Action extends QueryHookAction,
-> = Action extends 'count'
-	? OperationArgsWithPlugins<CountArgs<Schema, Name, Meta>, Plugins, 'count'>
-	: Action extends 'exists'
+> = Action extends 'aggregate'
+	? OperationArgsWithPlugins<
+			AggregateArgs<Schema, Name, Meta>,
+			Plugins,
+			'aggregate'
+		>
+	: Action extends 'groupBy'
 		? OperationArgsWithPlugins<
-				ExistsArgs<Schema, Name, Meta>,
+				GroupByArgs<Schema, Name, Meta>,
 				Plugins,
-				'exists'
+				'groupBy'
 			>
-		: Action extends 'cursor'
+		: Action extends 'count'
 			? OperationArgsWithPlugins<
-					CursorArgs<Schema, Name, Meta>,
+					CountArgs<Schema, Name, Meta>,
 					Plugins,
-					'cursor'
+					'count'
 				>
-			: Action extends 'paginate'
+			: Action extends 'exists'
 				? OperationArgsWithPlugins<
-						PaginationArgs<Schema, Name, Meta>,
+						ExistsArgs<Schema, Name, Meta>,
 						Plugins,
-						'paginate'
+						'exists'
 					>
-				: OperationArgsWithPlugins<
-						QueryArgs<Schema, Name, Meta>,
-						Plugins,
-						Action
-					>;
+				: Action extends 'cursor'
+					? OperationArgsWithPlugins<
+							CursorArgs<Schema, Name, Meta>,
+							Plugins,
+							'cursor'
+						>
+					: Action extends 'paginate'
+						? OperationArgsWithPlugins<
+								PaginationArgs<Schema, Name, Meta>,
+								Plugins,
+								'paginate'
+							>
+						: OperationArgsWithPlugins<
+								QueryArgs<Schema, Name, Meta>,
+								Plugins,
+								Action
+							>;
 
 type QueryHookResultForAction<
 	Schema extends AnySchema,
@@ -335,38 +360,64 @@ type QueryHookResultForAction<
 				Name,
 				QueryHookArgsForAction<Schema, Name, Meta, Plugins, Action>
 			> | null
-		: Action extends 'count'
-			? number
-			: Action extends 'exists'
-				? boolean
-				: Action extends 'cursor'
-					? CursorPaginationResult<
-							PayloadForArgs<
-								Schema,
-								Name,
-								QueryHookArgsForAction<
-									Schema,
-									Name,
-									Meta,
-									Plugins,
-									Action
-								>
-							>,
-							CursorInput<Schema, Name>
+		: Action extends 'aggregate'
+			? AggregateResult<
+					Schema,
+					Name,
+					QueryHookArgsForAction<Schema, Name, Meta, Plugins, Action>
+				>
+			: Action extends 'groupBy'
+				? GroupByResult<
+						Schema,
+						Name,
+						QueryHookArgsForAction<
+							Schema,
+							Name,
+							Meta,
+							Plugins,
+							Action
 						>
-					: OffsetPaginationResult<
-							PayloadForArgs<
+					>[]
+				: Action extends 'count'
+					? CountResultFor<
+							QueryHookArgsForAction<
 								Schema,
 								Name,
-								QueryHookArgsForAction<
-									Schema,
-									Name,
-									Meta,
-									Plugins,
-									Action
-								>
+								Meta,
+								Plugins,
+								Action
 							>
-						>;
+						>
+					: Action extends 'exists'
+						? boolean
+						: Action extends 'cursor'
+							? CursorPaginationResult<
+									PayloadForArgs<
+										Schema,
+										Name,
+										QueryHookArgsForAction<
+											Schema,
+											Name,
+											Meta,
+											Plugins,
+											Action
+										>
+									>,
+									CursorInput<Schema, Name>
+								>
+							: OffsetPaginationResult<
+									PayloadForArgs<
+										Schema,
+										Name,
+										QueryHookArgsForAction<
+											Schema,
+											Name,
+											Meta,
+											Plugins,
+											Action
+										>
+									>
+								>;
 
 type CreateHookContext<
 	Schema extends AnySchema,
@@ -760,6 +811,30 @@ export type BeforeQueryHookContext<
 					'cursor'
 				>,
 				'cursor'
+		  >
+		| HookBaseContext<
+				Schema,
+				Name,
+				Meta,
+				Plugins,
+				OperationArgsWithPlugins<
+					AggregateArgs<Schema, Name, Meta>,
+					Plugins,
+					'aggregate'
+				>,
+				'aggregate'
+		  >
+		| HookBaseContext<
+				Schema,
+				Name,
+				Meta,
+				Plugins,
+				OperationArgsWithPlugins<
+					GroupByArgs<Schema, Name, Meta>,
+					Plugins,
+					'groupBy'
+				>,
+				'groupBy'
 		  >;
 }[TableKey<Schema>];
 
@@ -781,7 +856,9 @@ export type AfterQueryHookContext<
 	| QueryHookContext<Schema, Meta, Plugins, 'count'>
 	| QueryHookContext<Schema, Meta, Plugins, 'exists'>
 	| QueryHookContext<Schema, Meta, Plugins, 'cursor'>
-	| QueryHookContext<Schema, Meta, Plugins, 'paginate'>;
+	| QueryHookContext<Schema, Meta, Plugins, 'paginate'>
+	| QueryHookContext<Schema, Meta, Plugins, 'aggregate'>
+	| QueryHookContext<Schema, Meta, Plugins, 'groupBy'>;
 
 /**
  * Context passed to the `onError` hook whenever an operation or another hook

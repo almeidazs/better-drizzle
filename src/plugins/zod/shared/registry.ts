@@ -18,7 +18,10 @@ import type { ZodPluginOptions } from '../types';
 import {
 	applySchemaBlock,
 	buildRowShape,
+	createAggregateArgsSchema,
+	createCountSelectionSchema,
 	createCursorSchema,
+	createGroupByArgsSchema,
 	createIncludeInputSchema,
 	createOperationMetaShape,
 	createOrderBySchemas,
@@ -36,6 +39,7 @@ import {
 
 export type ZodSchemasRegistry = {
 	get(tableName: string): TableSchemaEntry | undefined;
+	getAggregateArgsSchema(tableName: string): z.ZodObject;
 	getBatchResultSchema(tableName: string, args: unknown): z.ZodTypeAny;
 	getCountArgsSchema(tableName: string): z.ZodObject;
 	getCreateArgsSchema(tableName: string): z.ZodObject;
@@ -44,6 +48,7 @@ export type ZodSchemasRegistry = {
 	getDeleteArgsSchema(tableName: string): z.ZodObject;
 	getDeleteManyArgsSchema(tableName: string): z.ZodObject;
 	getExistsArgsSchema(tableName: string): z.ZodObject;
+	getGroupByArgsSchema(tableName: string): z.ZodObject;
 	getPaginationArgsSchema(tableName: string): z.ZodObject;
 	getQueryArgsSchema(tableName: string): z.ZodObject;
 	getQueryResultSchema(
@@ -269,12 +274,36 @@ export const createZodSchemasRegistry = <Schema extends AnySchema>(
 			...createOperationMetaShape(),
 		});
 
+	const getExistsArgsWithMetaSchema = (entry: TableSchemaEntry) =>
+		z.object({
+			cursor: getCursorInputSchema(entry).optional(),
+			where: entry.schemas.where.optional(),
+			...createOperationMetaShape(),
+		});
+
+	// The having and sort schemas are recursive, so build them once per table.
+	const aggregateArgs = new Map<string, z.ZodObject>();
+	const groupByArgs = new Map<string, z.ZodObject>();
+
 	const getSingleResultSchema = (tableName: string, args: unknown) =>
 		createResultSchema(getEntry(tableName), registry, behavior, args);
 
 	return {
 		get(tableName) {
 			return registry.get(tableName);
+		},
+		getAggregateArgsSchema(tableName) {
+			let schema = aggregateArgs.get(tableName);
+			if (!schema)
+				aggregateArgs.set(
+					tableName,
+					(schema = createAggregateArgsSchema(
+						getEntry(tableName),
+						behavior,
+						getCursorInputSchema,
+					)),
+				);
+			return schema;
 		},
 		getBatchResultSchema(tableName, args) {
 			const rowSchema = getSingleResultSchema(tableName, args);
@@ -285,10 +314,8 @@ export const createZodSchemasRegistry = <Schema extends AnySchema>(
 		},
 		getCountArgsSchema(tableName) {
 			const entry = getEntry(tableName);
-			return z.object({
-				cursor: getCursorInputSchema(entry).optional(),
-				where: entry.schemas.where.optional(),
-				...createOperationMetaShape(),
+			return getExistsArgsWithMetaSchema(entry).extend({
+				select: createCountSelectionSchema(entry, behavior).optional(),
 			});
 		},
 		getCreateArgsSchema(tableName) {
@@ -337,7 +364,19 @@ export const createZodSchemasRegistry = <Schema extends AnySchema>(
 			});
 		},
 		getExistsArgsSchema(tableName) {
-			return this.getCountArgsSchema(tableName);
+			return getExistsArgsWithMetaSchema(getEntry(tableName));
+		},
+		getGroupByArgsSchema(tableName) {
+			let schema = groupByArgs.get(tableName);
+			if (!schema)
+				groupByArgs.set(
+					tableName,
+					(schema = createGroupByArgsSchema(
+						getEntry(tableName),
+						behavior,
+					)),
+				);
+			return schema;
 		},
 		getPaginationArgsSchema(tableName) {
 			return getPaginationArgsWithMetaSchema(getEntry(tableName));

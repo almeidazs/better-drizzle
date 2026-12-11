@@ -102,6 +102,9 @@ client.users.$ata.query;
 client.users.$ata.pagination;
 client.users.$ata.cursor;
 client.users.$ata.count;
+client.users.$ata.exists;
+client.users.$ata.aggregate;
+client.users.$ata.groupBy;
 client.users.$ata.delete;
 ```
 
@@ -129,7 +132,7 @@ The defaults follow the zod plugin's: what you write is checked, what you read i
 | `create`, `createMany`, `upsert`, `upsertMany` | validated |
 | `update`, `updateMany`, `updateEach` | validated |
 | `result` after reads and writes | validated |
-| `findMany`, `findFirst`, `count`, `paginate`, `cursor`, `delete` | not validated |
+| `findMany`, `findFirst`, `count`, `exists`, `aggregate`, `groupBy`, `paginate`, `cursor`, `delete` | not validated |
 
 A query argument is usually built in code TypeScript already checked, so paying for it on every call is not the default. Turn it on per operation, or per call:
 
@@ -139,6 +142,8 @@ ata({ validate: { query: true } });
 await client.users.findMany({ where: { active: true }, validate: true });
 await client.users.create({ data: req.body, validate: false });
 ```
+
+`aggregate` and `groupBy` have their own keys (`ata({ validate: { aggregate: true, groupBy: true } })`) and a per-call `validate`. Their schemas list the columns each operator can read: `sum` and `avg` the numeric columns, `min` and `max` the numeric, date, and text columns, and `by` the columns not named like an operator. `count` takes a `select` of counts, and `having` and the `groupBy` sort follow the same shapes as the delegate types. Their results are not checked, like `count` and `exists`.
 
 ## What the schemas say
 

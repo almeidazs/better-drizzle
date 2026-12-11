@@ -9,6 +9,7 @@ import {
 	numeric,
 	pgTable,
 	text,
+	timestamp,
 } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 
@@ -57,6 +58,7 @@ const createZodContext = () => {
 					},
 				},
 				validate: {
+					aggregate: true,
 					count: true,
 					create: true,
 					createMany: true,
@@ -68,6 +70,7 @@ const createZodContext = () => {
 					findMany: true,
 					findOne: true,
 					findUnique: true,
+					groupBy: true,
 					paginate: true,
 					query: true,
 					result: true,
@@ -1200,6 +1203,492 @@ describe('better-drizzle/zod - query arg validation', () => {
 			}),
 		).toBe(true);
 		ctx.close();
+	});
+});
+
+describe('better-drizzle/zod - aggregate validation', () => {
+	test('runs valid aggregate args', async () => {
+		const ctx = createZodContext();
+
+		const stats = await ctx.client.users.aggregate({
+			avg: { age: true },
+			count: { all: true, name: 'distinct' },
+			max: { age: true, name: true },
+			min: { age: true },
+			orderBy: { id: 'asc' },
+			sum: { age: true },
+			take: 3,
+			where: { active: true },
+		});
+
+		expect(stats.count).toEqual({ all: expect.any(Number), name: 3 });
+		expect(stats.sum.age).toBeGreaterThan(0);
+		expect(await ctx.client.users.aggregate({ count: true })).toEqual({
+			count: 5,
+		});
+		ctx.close();
+	});
+
+	test('rejects aggregate args the operators cannot read', async () => {
+		const ctx = createZodContext();
+		const aggregate = (args: unknown) =>
+			Promise.resolve(ctx.client.users.aggregate(args as never));
+
+		await expect(aggregate({ sum: { name: true } })).rejects.toThrow(
+			'Zod validation failed for aggregate args',
+		);
+		await expect(aggregate({ avg: { active: true } })).rejects.toThrow(
+			'Zod validation failed for aggregate args',
+		);
+		await expect(aggregate({ min: { active: true } })).rejects.toThrow(
+			'Zod validation failed for aggregate args',
+		);
+		await expect(aggregate({ count: { name: 'nope' } })).rejects.toThrow(
+			'Zod validation failed for aggregate args',
+		);
+		await expect(aggregate({ sum: { age: 1 } })).rejects.toThrow(
+			'Zod validation failed for aggregate args',
+		);
+		await expect(aggregate({ count: true, take: 1.5 })).rejects.toThrow(
+			'Zod validation failed for aggregate args',
+		);
+		await expect(
+			aggregate({ count: true, where: { age: { gt: 'x' } } }),
+		).rejects.toThrow('Zod validation failed for aggregate args');
+		ctx.close();
+	});
+
+	test('validate false skips the aggregate arg check', async () => {
+		const ctx = createZodContext();
+
+		// The plugin steps aside, so the core reports the bad operand itself.
+		const error = await Promise.resolve(
+			ctx.client.users.aggregate({
+				sum: { name: true },
+				validate: false,
+			} as never),
+		).catch((caught: Error) => caught);
+
+		expect(error).toBeInstanceOf(Error);
+		expect((error as Error).message).not.toContain('Zod validation');
+		expect((error as Error).message).toContain('sum() is not supported');
+		ctx.close();
+	});
+
+	test('aggregate and groupBy are not validated by default', async () => {
+		const base = createTestContext();
+		const client = better(base.raw, { plugins: [betterZod()] });
+		const error = await Promise.resolve(
+			client.users.aggregate({ sum: { name: true } } as never),
+		).catch((caught: Error) => caught);
+
+		expect((error as Error).message).not.toContain('Zod validation');
+		base.close();
+	});
+
+	test('validate true opts in per call', async () => {
+		const base = createTestContext();
+		const client = better(base.raw, { plugins: [betterZod()] });
+
+		await expect(
+			Promise.resolve(
+				client.users.aggregate({
+					sum: { name: true },
+					validate: true,
+				} as never),
+			),
+		).rejects.toThrow('Zod validation failed for aggregate args');
+		await expect(
+			Promise.resolve(
+				client.users.groupBy({ by: [], validate: true } as never),
+			),
+		).rejects.toThrow('Zod validation failed for groupBy args');
+		base.close();
+	});
+});
+
+describe('better-drizzle/zod - groupBy validation', () => {
+	test('runs valid groupBy args', async () => {
+		const ctx = createZodContext();
+
+		const groups = await ctx.client.users.groupBy({
+			by: 'active',
+			count: true,
+			having: {
+				AND: [{ count: { gte: 1 } }, { age: { sum: { gt: 0 } } }],
+				active: { equals: true },
+			},
+			orderBy: [
+				{ count: 'desc' },
+				{ active: 'asc' },
+				{ sum: { age: 'asc' } },
+			],
+			skip: 0,
+			sum: { age: true },
+			take: 5,
+			where: { age: { gte: 0 } },
+		});
+		expect(groups).toEqual([
+			{
+				active: true,
+				count: expect.any(Number),
+				sum: { age: expect.any(Number) },
+			},
+		]);
+
+		const byTwo = await ctx.client.users.groupBy({
+			by: ['active', 'name'],
+			having: { name: { count: { gt: 0 }, max: { equals: 'Alice' } } },
+			orderBy: { count: { name: { direction: 'desc', nulls: 'last' } } },
+		});
+		expect(Array.isArray(byTwo)).toBe(true);
+		ctx.close();
+	});
+
+	test('rejects invalid by', async () => {
+		const ctx = createZodContext();
+		const groupBy = (args: unknown) =>
+			Promise.resolve(ctx.client.users.groupBy(args as never));
+
+		await expect(groupBy({ by: [] })).rejects.toThrow(
+			'Zod validation failed for groupBy args',
+		);
+		await expect(groupBy({ by: 'nope' })).rejects.toThrow(
+			'Zod validation failed for groupBy args',
+		);
+		await expect(groupBy({ by: ['active', 'nope'] })).rejects.toThrow(
+			'Zod validation failed for groupBy args',
+		);
+		await expect(groupBy({})).rejects.toThrow(
+			'Zod validation failed for groupBy args',
+		);
+		ctx.close();
+	});
+
+	test('rejects invalid having, orderBy, and operators', async () => {
+		const ctx = createZodContext();
+		const groupBy = (args: unknown) =>
+			Promise.resolve(ctx.client.users.groupBy(args as never));
+		const message = 'Zod validation failed for groupBy args';
+
+		await expect(
+			groupBy({ by: 'active', having: { count: { gt: 'x' } } }),
+		).rejects.toThrow(message);
+		await expect(
+			groupBy({ by: 'active', having: { name: { sum: { gt: 1 } } } }),
+		).rejects.toThrow(message);
+		await expect(
+			groupBy({ by: 'active', having: { age: { sum: { gt: true } } } }),
+		).rejects.toThrow(message);
+		await expect(
+			groupBy({ by: 'active', having: { count: { in: 3 } } }),
+		).rejects.toThrow(message);
+		await expect(
+			groupBy({ by: 'active', orderBy: { sum: { name: 'asc' } } }),
+		).rejects.toThrow(message);
+		await expect(
+			groupBy({ by: 'active', orderBy: { active: 'sideways' } }),
+		).rejects.toThrow(message);
+		await expect(
+			groupBy({ by: 'active', sum: { name: true } }),
+		).rejects.toThrow(message);
+		await expect(groupBy({ by: 'active', take: -1 })).rejects.toThrow(
+			message,
+		);
+		ctx.close();
+	});
+
+	test('validate false skips the groupBy arg check', async () => {
+		const ctx = createZodContext();
+		const error = await Promise.resolve(
+			ctx.client.users.groupBy({
+				by: [],
+				validate: false,
+			} as never),
+		).catch((caught: Error) => caught);
+
+		expect((error as Error).message).not.toContain('Zod validation');
+		expect((error as Error).message).toContain('requires by');
+		ctx.close();
+	});
+});
+
+describe('better-drizzle/zod - count select validation', () => {
+	test('runs a valid count select', async () => {
+		const ctx = createZodContext();
+
+		expect(
+			await ctx.client.users.count({
+				select: { all: true, name: 'distinct' },
+				where: { active: true },
+			}),
+		).toEqual({ all: 3, name: 3 });
+		ctx.close();
+	});
+
+	test('rejects an invalid count select', async () => {
+		const ctx = createZodContext();
+
+		await expect(
+			Promise.resolve(
+				ctx.client.users.count({ select: { name: 'nope' } } as never),
+			),
+		).rejects.toThrow('Zod validation failed for count args');
+		await expect(
+			Promise.resolve(
+				ctx.client.users.count({
+					select: { all: 'distinct' },
+				} as never),
+			),
+		).rejects.toThrow('Zod validation failed for count args');
+		await expect(
+			Promise.resolve(ctx.client.users.count({ select: true } as never)),
+		).rejects.toThrow('Zod validation failed for count args');
+		ctx.close();
+	});
+
+	test('validate false skips the count select check', async () => {
+		const ctx = createZodContext();
+
+		expect(
+			await ctx.client.users.count({
+				select: { all: true },
+				validate: false,
+			}),
+		).toEqual({ all: 5 });
+		ctx.close();
+	});
+
+	test('exists does not take a select', () => {
+		const sales = pgTable('zod_exists_sales', {
+			id: integer().primaryKey(),
+		});
+		const registry = createZodSchemasRegistry(defineRelations({ sales }), {
+			behavior: { unknownKeys: 'strict' },
+		});
+
+		expect(
+			registry
+				.getCountArgsSchema('sales')
+				.parse({ select: { all: true } }),
+		).toEqual({ select: { all: true } });
+		// exists keeps its filter-only arguments, as it always has.
+		expect(
+			registry
+				.getExistsArgsSchema('sales')
+				.parse({ select: { all: true } }),
+		).toEqual({});
+	});
+});
+
+describe('better-drizzle/zod - aggregate schemas', () => {
+	const sales = pgTable('zod_aggregate_sales', {
+		count: integer(),
+		flags: text().array(),
+		id: integer().primaryKey(),
+		paidAt: timestamp(),
+		qty: integer().notNull(),
+		region: text().notNull(),
+		total: numeric().notNull(),
+		volume: bigint({ mode: 'bigint' }),
+	});
+	const registry = (unknownKeys?: 'passthrough' | 'strict' | 'strip') =>
+		createZodSchemasRegistry(
+			defineRelations({ sales }),
+			unknownKeys ? { behavior: { unknownKeys } } : {},
+		);
+	const aggregate = (args: unknown, mode?: 'strict') =>
+		registry(mode).getAggregateArgsSchema('sales').safeParse(args).success;
+	const groupBy = (args: unknown, mode?: 'strict') =>
+		registry(mode).getGroupByArgsSchema('sales').safeParse(args).success;
+
+	test('sum and avg take numeric columns only', () => {
+		expect(
+			aggregate({
+				avg: { qty: true, total: true },
+				sum: { count: true, qty: true, total: true, volume: true },
+			}),
+		).toBe(true);
+		for (const column of ['region', 'paidAt', 'flags', 'id2'])
+			expect(aggregate({ sum: { [column]: true } }, 'strict')).toBe(
+				false,
+			);
+		expect(aggregate({ sum: { region: true } })).toBe(false);
+		expect(aggregate({ avg: { paidAt: true } })).toBe(false);
+		expect(aggregate({ sum: { flags: true } })).toBe(false);
+	});
+
+	test('min and max take numeric, date, and text columns', () => {
+		expect(
+			aggregate({
+				max: { paidAt: true, qty: true, region: true, total: true },
+				min: { paidAt: true, region: true, volume: true },
+			}),
+		).toBe(true);
+		expect(aggregate({ min: { flags: true } })).toBe(false);
+	});
+
+	test('count takes all, columns, and distinct', () => {
+		expect(aggregate({ count: true })).toBe(true);
+		expect(
+			aggregate({
+				count: { all: true, flags: true, region: 'distinct' },
+			}),
+		).toBe(true);
+		expect(aggregate({ count: { region: 'all' } })).toBe(false);
+		expect(aggregate({ count: { all: 'distinct' } })).toBe(false);
+	});
+
+	test('unknown columns follow the unknownKeys behavior', () => {
+		expect(aggregate({ sum: { nope: true } })).toBe(true);
+		expect(aggregate({ sum: { nope: true } }, 'strict')).toBe(false);
+		expect(aggregate({ count: { nope: true } }, 'strict')).toBe(false);
+		expect(aggregate({ nope: true }, 'strict')).toBe(false);
+	});
+
+	test('aggregate takes the read arguments that narrow the rows', () => {
+		expect(
+			aggregate({
+				count: true,
+				cursor: { id: 1 },
+				orderBy: [{ id: 'asc' }],
+				skip: 1,
+				take: 2,
+				where: { qty: { gt: 1 } },
+			}),
+		).toBe(true);
+		expect(aggregate({ count: true, orderBy: { id: 'up' } })).toBe(false);
+	});
+
+	test('by takes grouped columns only', () => {
+		expect(groupBy({ by: 'region' })).toBe(true);
+		expect(groupBy({ by: ['region', 'qty'] })).toBe(true);
+		expect(groupBy({ by: [] })).toBe(false);
+		expect(groupBy({ by: 'nope' })).toBe(false);
+		expect(groupBy({})).toBe(false);
+		// `count` is a real column here, and the operator owns the name.
+		expect(groupBy({ by: 'count' })).toBe(false);
+		expect(groupBy({ by: ['region', 'count'] })).toBe(false);
+	});
+
+	test('having follows the filter shapes', () => {
+		const valid = [
+			{ count: 3 },
+			{ count: null },
+			{ count: { gte: 1, lt: 10 } },
+			{ count: { in: [1, 2], not: { equals: 2 } } },
+			{ region: 'north' },
+			{ region: { in: ['north', 'south'] } },
+			{ region: { in: ['north', 'south'], count: { gt: 1 } } },
+			{ qty: { sum: { gt: 100 } } },
+			{ total: { avg: { lte: '12.50' }, sum: { gt: 1 } } },
+			{ paidAt: { max: { gt: new Date(0) }, min: null } },
+			{ region: { count: { gt: 1 }, max: { equals: 'z' } } },
+			{ AND: [{ count: 1 }, { qty: { sum: 3 } }] },
+			{ NOT: { OR: [{ count: 1 }, { count: 2 }] } },
+		];
+		for (const having of valid)
+			expect(groupBy({ by: 'region', having })).toBe(true);
+
+		const invalid = [
+			{ count: 'many' },
+			{ count: { gt: 'x' } },
+			{ count: { in: 3 } },
+			{ region: { sum: { gt: 1 } } },
+			{ region: { avg: { gt: 1 } } },
+			{ flags: { min: { gt: 1 } } },
+			{ paidAt: { sum: { gt: 1 } } },
+			{ qty: { sum: { gt: true } } },
+			{ qty: { sum: { gt: {} } } },
+			{ qty: { sum: 'x', min: { in: 1 } } },
+			{ AND: [{ count: 'x' }] },
+		];
+		for (const having of invalid)
+			expect(groupBy({ by: 'region', having })).toBe(false);
+
+		expect(
+			groupBy({ by: 'region', having: { count: { foo: 1 } } }, 'strict'),
+		).toBe(false);
+		expect(
+			groupBy(
+				{ by: 'region', having: { qty: { sum: { foo: 1 } } } },
+				'strict',
+			),
+		).toBe(false);
+		expect(groupBy({ by: 'region', having: { nope: 1 } }, 'strict')).toBe(
+			false,
+		);
+	});
+
+	test('orderBy takes grouped columns and aggregates', () => {
+		const valid = [
+			{ region: 'asc' },
+			[
+				{ count: 'desc' },
+				{ region: { direction: 'asc', nulls: 'last' } },
+			],
+			{ sum: { qty: 'asc' } },
+			{ count: { region: 'desc' } },
+			{ max: { paidAt: 'desc', region: 'asc' } },
+			{ avg: { total: { direction: 'desc' } }, min: { volume: 'asc' } },
+		];
+		for (const orderBy of valid)
+			expect(groupBy({ by: 'region', orderBy })).toBe(true);
+
+		const invalid = [
+			{ region: 'up' },
+			{ count: 'up' },
+			{ sum: { region: 'asc' } },
+			{ avg: { paidAt: 'asc' } },
+			{ min: { flags: 'asc' } },
+			{ sum: 'asc' },
+			[{ region: 'asc' }, { count: { region: 'sideways' } }],
+		];
+		for (const orderBy of invalid)
+			expect(groupBy({ by: 'region', orderBy })).toBe(false);
+		expect(
+			groupBy({ by: 'region', orderBy: { nope: 'asc' } }, 'strict'),
+		).toBe(false);
+	});
+
+	test('take and skip count groups', () => {
+		expect(groupBy({ by: 'region', skip: 0, take: 5 })).toBe(true);
+		expect(groupBy({ by: 'region', take: -1 })).toBe(false);
+		expect(groupBy({ by: 'region', skip: -1 })).toBe(false);
+		expect(groupBy({ by: 'region', take: 1.5 })).toBe(false);
+	});
+
+	test('meta, comment, and validate pass through', () => {
+		expect(
+			groupBy({
+				by: 'region',
+				comment: 'report',
+				meta: { source: 'test' },
+				validate: true,
+			}),
+		).toBe(true);
+		expect(aggregate({ comment: 7 })).toBe(false);
+	});
+
+	test('keeps select-schema extensions out of the column universe', () => {
+		const extended = createZodSchemasRegistry(defineRelations({ sales }), {
+			behavior: { unknownKeys: 'strict' },
+			schemas: { sales: { select: { extend: { label: z.string() } } } },
+		});
+
+		expect(
+			extended.getGroupByArgsSchema('sales').safeParse({ by: 'region' })
+				.success,
+		).toBe(true);
+		expect(
+			extended.getGroupByArgsSchema('sales').safeParse({ by: 'label' })
+				.success,
+		).toBe(false);
+		expect(
+			extended
+				.getAggregateArgsSchema('sales')
+				.safeParse({ count: true, sum: { label: true } }).success,
+		).toBe(false);
 	});
 });
 

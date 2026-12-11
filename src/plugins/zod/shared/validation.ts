@@ -4,6 +4,7 @@ import type { ZodError, ZodTypeAny, z } from 'zod';
 import type { ZodPluginValidateOptions } from '../types';
 
 export const DEFAULT_VALIDATE = {
+	aggregate: false,
 	count: false,
 	create: true,
 	createMany: true,
@@ -15,6 +16,7 @@ export const DEFAULT_VALIDATE = {
 	findMany: false,
 	findOne: false,
 	findUnique: false,
+	groupBy: false,
 	paginate: false,
 	query: false,
 	result: true,

@@ -29,6 +29,9 @@ Choose Prisma when you want its full toolchain from one vendor: its schema langu
 | `AND`, `OR`, `NOT` | the same | |
 | `some`, `every`, `none`, `is`, `isNot` | the same | |
 | `count({ where })` | `count({ where })` | plus `exists({ where })` |
+| `count({ select: { _all: true, email: true } })` | `count({ select: { all: true, email: true } })` | `email: 'distinct'` counts distinct values |
+| `aggregate({ _count, _sum, _avg, _min, _max })` | `aggregate({ count, sum, avg, min, max })` | no underscores; decimals are strings, see [aggregations](/docs/querying/aggregations) |
+| `groupBy({ by, having, orderBy, take, skip })` | the same | `having: { total: { sum: { gt: 100 } } }`, `orderBy: { sum: { total: 'desc' } }` |
 | pagination with `skip` / `take` | `paginate({ page, perPage })`, `cursor({ after, limit })` | both return `{ data, pagination }` with totals or cursors |
 | `create({ data: { author: { connect } } })` | the same | `connect` on create; `connect`, `disconnect`, `set` on update |
 | `createMany({ data, skipDuplicates })` | `createMany({ data, skipDuplicates })` | `skipDuplicates` also takes a column list |
@@ -81,7 +84,6 @@ Model names come from your Drizzle schema keys (`users`, `posts`), not from Pris
 
 - **Migrations**: better-drizzle has none. Use [drizzle-kit](https://orm.drizzle.team/docs/kit-overview) (`generate`, `migrate`, `push`) for migrations, and `drizzle-kit studio` to browse data.
 - **Nested creates**: relation writes are `connect`, `disconnect`, and `set` on existing rows. There is no nested `create` or `connectOrCreate`; create the related row first, inside a transaction.
-- **Aggregates**: no `aggregate`, `groupBy`, `_sum`, or `_avg`. Use the Drizzle query builder for those.
 - **`distinct` and `omit`**: not supported; use `select` to choose fields.
 - **Batch transactions**: `$transaction([...])` with an array has no equivalent; use the callback form.
 - **Other databases**: no MongoDB, SQL Server, or CockroachDB support. better-drizzle supports PostgreSQL, MySQL, and SQLite.

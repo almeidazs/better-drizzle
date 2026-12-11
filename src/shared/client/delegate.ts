@@ -4,6 +4,7 @@ import type {
 	AfterCreateHookContext,
 	AfterDeleteHookContext,
 	AfterUpdateHookContext,
+	AggregateArgs,
 	AnyPlugin,
 	AnySchema,
 	BeforeCreateHookContext,
@@ -20,6 +21,7 @@ import type {
 	DeleteManyArgs,
 	ExistsArgs,
 	ExplainOperation,
+	GroupByArgs,
 	OperationArgsWithPlugins,
 	PaginationArgs,
 	QueryArgs,
@@ -32,6 +34,7 @@ import type {
 } from '../../types';
 import { BetterDrizzleError, BetterDrizzleErrorCode } from '../errors';
 import { compileWhereInput, countRows } from '../query';
+import { aggregateRecords } from './aggregate';
 import { hasComment, runWithComment } from './comment';
 import { getTableRuntime } from './context';
 import { warnWithoutTransaction } from './driver';
@@ -238,6 +241,7 @@ export const createModelDelegate = <
 			operationArgs: Args,
 		) => Readonly<Record<string, unknown>> | undefined;
 		kind:
+			| 'aggregate'
 			| 'count'
 			| 'create'
 			| 'createMany'
@@ -249,6 +253,7 @@ export const createModelDelegate = <
 			| 'findOne'
 			| 'findUnique'
 			| 'cursor'
+			| 'groupBy'
 			| 'paginate'
 			| 'update'
 			| 'updateEach'
@@ -500,15 +505,25 @@ export const createModelDelegate = <
 	const readOperation = (
 		kind: PreparedReadKind,
 	): ((resolvedArgs: Record<string, unknown>) => Promise<unknown>) => {
+		if (kind === 'aggregate' || kind === 'groupBy')
+			return (resolvedArgs) =>
+				aggregateRecords(context, tableName, kind, resolvedArgs);
 		if (kind === 'count')
 			return (resolvedArgs) =>
-				countRows(
-					context,
-					tableName,
-					resolvedArgs.where as never,
-					resolvedArgs.cursor as never,
-					resolvedArgs,
-				);
+				resolvedArgs.select !== undefined
+					? aggregateRecords(
+							context,
+							tableName,
+							'count',
+							resolvedArgs,
+						)
+					: countRows(
+							context,
+							tableName,
+							resolvedArgs.where as never,
+							resolvedArgs.cursor as never,
+							resolvedArgs,
+						);
 		if (kind === 'cursor')
 			return (resolvedArgs) =>
 				cursorRecords(context, tableName, resolvedArgs as never);
@@ -803,6 +818,33 @@ export const createModelDelegate = <
 		);
 
 	return Object.assign(delegate, {
+		aggregate: (
+			args?: OperationArgsWithPlugins<
+				AggregateArgs<Schema, BetterTableKey<Schema>, Meta>,
+				Plugins,
+				'aggregate'
+			>,
+		) => {
+			const operationArgs = args ?? ({} as Record<string, unknown>);
+
+			return withExplain(
+				() => runOperation(read('aggregate'), operationArgs),
+				'aggregate',
+				operationArgs,
+			);
+		},
+		groupBy: (
+			args: OperationArgsWithPlugins<
+				GroupByArgs<Schema, BetterTableKey<Schema>, Meta>,
+				Plugins,
+				'groupBy'
+			>,
+		) =>
+			withExplain(
+				() => runOperation(read('groupBy'), args),
+				'groupBy',
+				args,
+			),
 		count: (
 			args?: OperationArgsWithPlugins<
 				CountArgs<Schema, BetterTableKey<Schema>, Meta>,

@@ -30,7 +30,7 @@ type OrderByDefinitions = { defs: Record<string, JsonSchema>; ref: string };
  */
 
 const SORT_ORDER = ['asc', 'desc'] as const;
-const ORDER_BY_VALUE: JsonSchema = {
+export const ORDER_BY_VALUE: JsonSchema = {
 	anyOf: [
 		{ enum: [...SORT_ORDER] },
 		{
@@ -47,7 +47,7 @@ const ORDER_BY_VALUE: JsonSchema = {
 const LOCK_MODES = ['keyShare', 'noKeyUpdate', 'share', 'update'] as const;
 
 /** `meta` is the caller's own request-scoped context, so nothing is claimed about it. */
-const META_PROPERTIES: Record<string, JsonSchema> = {
+export const META_PROPERTIES: Record<string, JsonSchema> = {
 	comment: { type: 'string' },
 	meta: {},
 	validate: { type: 'boolean' },
@@ -308,9 +308,9 @@ export const createCursorArgsSchema = (
 ): JsonSchema => createQueryArgsSchema(columns, relations, 'cursor');
 
 /**
- * `count` and `exists` take a filter and nothing else to project.
+ * `exists` takes a filter and nothing else to project.
  */
-export const createCountArgsSchema = (
+export const createExistsArgsSchema = (
 	columns: Record<string, AnyColumn>,
 	relations: readonly string[] = [],
 ): JsonSchema => {

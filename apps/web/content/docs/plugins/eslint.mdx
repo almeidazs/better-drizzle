@@ -76,6 +76,7 @@ The package also exports `safe`, `recommended`, and `strict` flat-config arrays.
 The ESLint plugin only analyzes direct and obvious Better Drizzle call sites such as:
 
 - `client.users.findMany(...)`
+- `client.orders.groupBy(...)` and `client.orders.aggregate(...)`
 - `client.repository('users').updateMany(...)`
 - `client.$rawUnsafe(...)`
 - `client.users.$withoutPlugins().findMany(...)`
@@ -138,12 +139,12 @@ Rule IDs use the `better-drizzle/` prefix. The preset columns show the level eac
 
 | Rule | Reports | safe | recommended | strict |
 | --- | --- | --- | --- | --- |
-| `better-drizzle/no-sensitive-select` | `select` with a sensitive field set to `true` (the presets allow it when the call passes `withSensitive: true`) | off | error | error |
+| `better-drizzle/no-sensitive-select` | `select` with a sensitive field set to `true`, or on `aggregate` and `groupBy`, a sensitive field in `count`, `sum`, `avg`, `min`, `max`, or `by` (the presets allow it when the call passes `withSensitive: true`) | off | error | error |
 | `better-drizzle/require-explicit-sensitive-access-reason` | a sensitive select with `withSensitive: true` but no `reason` string | off | off | error |
 | `better-drizzle/no-without-plugins` | any `$withoutPlugins()` call | off | warn | warn |
 | `better-drizzle/no-plugin-bypass-without-reason` | a `$withoutPlugins()` call whose args have no `reason` string | off | warn | error |
 
-The sensitive field list is fixed: `apiKey`, `apiKeys`, `password`, `passwordHash`, `secret`, `secrets`, `ssn`, `token`, `tokens`. Only literal `true` values in an inline `select` object are matched.
+The sensitive field list is fixed: `apiKey`, `apiKeys`, `password`, `passwordHash`, `secret`, `secrets`, `ssn`, `token`, `tokens`. Only literal `true` values (or `'distinct'` in `count`) in an inline `select` or aggregate object, and string literals in `by`, are matched.
 
 ## Configuring rules
 
@@ -183,6 +184,8 @@ Rule options:
 | `no-plugin-bypass-without-reason` | `reasonArg` |
 
 The other rules take no options.
+
+`aggregate` and `groupBy` calls are recognized like the other operations. The limit rules check `groupBy` only when you list it: `'better-drizzle/max-limit': ['error', { value: 100, applyTo: ['groupBy'] }]` or `'better-drizzle/require-explicit-limit': ['warn', { operations: ['groupBy'] }]`. `no-empty-where` checks them when listed in `operations`. The dedicated runtime rules `requireWhereForAggregate`, `requireLimitForGroupBy`, `maxGroupByLimit`, and `requireOrderByForGroupByLimit` have no ESLint counterpart yet.
 
 ## Presets
 

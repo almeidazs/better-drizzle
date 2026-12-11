@@ -532,11 +532,14 @@ export type CountArgs<
 > = Pick<
 	QueryArgs<Schema, Name, Meta>,
 	'where' | 'cursor' | 'meta' | 'comment'
->;
+> & {
+	/** Counts per field instead of one number: `all` is COUNT(*), a field counts its non-null (or `'distinct'`) values. */
+	select?: import('./aggregate').CountSelection<Schema, Name>;
+};
 
 /**
  * Arguments for the `exists` operation.
- * Identical in shape to {@link CountArgs}.
+ * Like {@link CountArgs} without `select`.
  *
  * @typeParam Schema - The Drizzle schema type.
  * @typeParam Name - The table key within the schema.
@@ -553,7 +556,10 @@ export type ExistsArgs<
 	Schema extends AnySchema,
 	Name extends TableKey<Schema>,
 	Meta = BetterMeta,
-> = CountArgs<Schema, Name, Meta>;
+> = Pick<
+	QueryArgs<Schema, Name, Meta>,
+	'where' | 'cursor' | 'meta' | 'comment'
+>;
 
 /**
  * Arguments for the `paginate` operation.

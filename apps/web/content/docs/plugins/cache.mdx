@@ -110,7 +110,7 @@ await client.users.findFirst({ cache: 'newest-user', orderBy: { id: 'desc' } });
 await client.posts.findMany({ cache: false }); // opt out of a model default
 ```
 
-Every read accepts `cache`: `findMany`, `findFirst`, `findOne`, `findUnique`, `count`, `exists`, `paginate`, and `cursor`. `paginate` and `cursor` cache the whole `{ data, pagination }` result, so `total` and the navigation flags come from the cache too.
+Every read accepts `cache`: `findMany`, `findFirst`, `findOne`, `findUnique`, `count`, `exists`, `paginate`, `cursor`, `aggregate`, and `groupBy`. `paginate` and `cursor` cache the whole `{ data, pagination }` result, so `total` and the navigation flags come from the cache too. `aggregate`, `groupBy`, and `count` results are invalidated by every write to the model, including creates.
 
 ## When to cache
 

@@ -16,6 +16,7 @@ export type JsonSchema = Record<string, unknown>;
 
 /** Every operation whose validation can be turned on or off. */
 export type AtaValidateKey =
+	| 'aggregate'
 	| 'count'
 	| 'create'
 	| 'createMany'
@@ -27,6 +28,7 @@ export type AtaValidateKey =
 	| 'findMany'
 	| 'findOne'
 	| 'findUnique'
+	| 'groupBy'
 	| 'paginate'
 	| 'query'
 	| 'result'
@@ -83,11 +85,14 @@ export type AtaCompiledSchema = {
  * table in JSON Schema rather than in a validator's own vocabulary.
  */
 export type BetterDrizzleAtaModelSchemas = {
+	aggregate: AtaCompiledSchema;
 	count: AtaCompiledSchema;
 	create: AtaCompiledSchema;
 	cursor: AtaCompiledSchema;
 	delete: AtaCompiledSchema;
 	deleteMany: AtaCompiledSchema;
+	exists: AtaCompiledSchema;
+	groupBy: AtaCompiledSchema;
 	orderBy: AtaCompiledSchema;
 	pagination: AtaCompiledSchema;
 	query: AtaCompiledSchema;

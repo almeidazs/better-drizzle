@@ -138,6 +138,7 @@ type ReadArgs = { cache?: CacheReadArg };
 type WriteArgs = { cache?: CacheWriteArg };
 
 export type CacheOperationArgs = {
+	aggregate: ReadArgs;
 	count: ReadArgs;
 	create: WriteArgs;
 	createMany: WriteArgs;
@@ -149,6 +150,7 @@ export type CacheOperationArgs = {
 	findMany: ReadArgs;
 	findOne: ReadArgs;
 	findUnique: ReadArgs;
+	groupBy: ReadArgs;
 	paginate: ReadArgs;
 	update: WriteArgs;
 	updateEach: WriteArgs;

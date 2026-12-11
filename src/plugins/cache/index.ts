@@ -43,6 +43,7 @@ const isRecord = (value: unknown): value is MutableRecord =>
 	typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const READ_KINDS = new Set([
+	'aggregate',
 	'count',
 	'cursor',
 	'exists',
@@ -50,9 +51,13 @@ const READ_KINDS = new Set([
 	'findMany',
 	'findOne',
 	'findUnique',
+	'groupBy',
 	'paginate',
 ]);
 const SINGLE_KINDS = new Set(['findFirst', 'findOne', 'findUnique']);
+// Aggregate results are never empty rows (`{ count: 0 }`), yet a new row can
+// change them, so they keep the dependencies only empty results keep.
+const AGGREGATE_KINDS = new Set(['aggregate', 'count', 'groupBy']);
 // Keys that never change a result: the cache setting itself, the query comment, and hook meta.
 const IGNORED_ARGS = new Set(['cache', 'comment', 'meta']);
 
@@ -345,7 +350,7 @@ export const cache = (options: CacheOptions) => {
 			context.annotate('cache', 'miss');
 			if (serialized === undefined) return result;
 
-			const value = `${JSON.stringify([versions, isEmptyResult(result)])}\n${serialized}`;
+			const value = `${JSON.stringify([versions, AGGREGATE_KINDS.has(context.kind) || isEmptyResult(result)])}\n${serialized}`;
 			const size = byteLength(value);
 			if (size > maxSize) {
 				report(
@@ -457,6 +462,7 @@ export const cache = (options: CacheOptions) => {
 		},
 		name: 'Cache',
 		operationArgs: {
+			aggregate: { cache: undefined },
 			count: { cache: undefined },
 			create: { cache: undefined },
 			createMany: { cache: undefined },
@@ -468,6 +474,7 @@ export const cache = (options: CacheOptions) => {
 			findMany: { cache: undefined },
 			findOne: { cache: undefined },
 			findUnique: { cache: undefined },
+			groupBy: { cache: undefined },
 			paginate: { cache: undefined },
 			update: { cache: undefined },
 			updateEach: { cache: undefined },

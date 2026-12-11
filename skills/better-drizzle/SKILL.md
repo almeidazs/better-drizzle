@@ -44,7 +44,9 @@ export const db = better(drizzle(process.env.DATABASE_URL!, { relations }));
 | --- | --- | --- |
 | `findMany` | `where`, `select` or `include`, `orderBy`, `take`, `skip`, `cursor`, `lock` | `Row[]` |
 | `findFirst` / `findOne` / `findUnique` | same | `Row \| null`; `.throw()` rejects when missing |
-| `count` / `exists` | `where` | `number` / `boolean` |
+| `count` / `exists` | `where`; `count` also takes `select: { all: true, field: true \| 'distinct' }` | `number` (an object of counts with `select`) / `boolean` |
+| `aggregate` | `where`, `count`, `sum`, `avg`, `min`, `max`; `orderBy`/`take`/`skip`/`cursor` narrow rows first | `{ count, sum: { field }, ... }`; decimals are strings, `null` on no rows |
+| `groupBy` | `by`, `where`, `having`, `orderBy`, `take`/`skip` (need `orderBy`), same operators | `{ ...byFields, count?, sum?, ... }[]` |
 | `paginate` | `page` + `perPage`, or `skip` + `limit` | `{ data, pagination: { page, perPage, total, pageCount, hasNext, hasPrevious } }` |
 | `cursor` | `limit`, `after` or `before`, `orderBy` | `{ data, pagination: { hasNext, hasPrevious, nextCursor, previousCursor } }` |
 | `create` / `createMany` | `data`, `skipDuplicates`, `select`/`include` | `Row` (`null` when skipped) / `{ count, data? }` |
@@ -69,14 +71,15 @@ Client: `transaction`, `$withContext(meta)`, `$raw`, `$executeRaw`, `$rawUnsafe`
 - MySQL: no `RETURNING`, so `updateMany`/`deleteMany` return only `count`; `upsertMany` rejects `where`. Locks are PostgreSQL/MySQL only. JSONB paths and array operators are PostgreSQL only.
 - Unknown keys in `where`, `data`, `select`, `include`, or `orderBy` are type errors. Fix the key; do not cast.
 - Use `isUniqueViolation(error)` and its siblings instead of reading driver `error.code`.
-- Not supported (use raw Drizzle or `$raw`): aggregates beyond `count`/`_count`, `groupBy`, `distinct`, ordering by SQL expressions.
+- Aggregates use `count`, `sum`, `avg`, `min`, `max`, never Prisma's `_count`/`_sum`/`_avg`. `having` nests the operator under the field: `{ total: { sum: { gt: 100 } } }`; top-level `count` is `COUNT(*)`.
+- Not supported (use raw Drizzle or `$raw`): grouping by expressions (date buckets) or relation fields, `sum`/`avg` distinct, `distinct`, window functions, ordering by SQL expressions.
 
 ## 5. Read the docs for details
 
 Every docs page has a Markdown version: append `.md` to its URL. Read only what the task needs. Full index: `https://better-drizzle.com/llms.txt`; everything in one file: `https://better-drizzle.com/llms-full.txt`.
 
 - Start: `/docs/getting-started.md`, `/docs/why.md`, `/docs/compare/drizzle.md`, `/docs/compare/prisma.md`, `/docs/guides/migrating-from-drizzle.md`, `/docs/guides/migrating-from-prisma.md`
-- Reads: `/docs/querying/reads.md`, `/docs/querying/filters.md`, `/docs/querying/null-and-undefined.md`, `/docs/querying/selecting-fields.md`, `/docs/querying/relations.md`, `/docs/querying/relation-filters.md`, `/docs/querying/pagination.md`
+- Reads: `/docs/querying/reads.md`, `/docs/querying/filters.md`, `/docs/querying/null-and-undefined.md`, `/docs/querying/selecting-fields.md`, `/docs/querying/relations.md`, `/docs/querying/relation-filters.md`, `/docs/querying/pagination.md`, `/docs/querying/aggregations.md`
 - Writes: `/docs/writing/crud.md`, `/docs/writing/upsert.md`, `/docs/writing/update-each.md`, `/docs/writing/atomic-updates.md`, `/docs/writing/relation-writes.md`, `/docs/writing/throwing-results.md`
 - Transactions and errors: `/docs/advanced/transactions.md`, `/docs/advanced/error-handling.md`, `/docs/advanced/locks.md`, `/docs/advanced/lock-patterns.md`, `/docs/reference/errors.md`
 - Advanced queries: `/docs/querying/jsonb.md`, `/docs/querying/jsonb-combining.md`, `/docs/querying/jsonb-updates.md`, `/docs/querying/arrays.md`, `/docs/querying/array-updates.md`, `/docs/querying/array-indexing.md`, `/docs/querying/explain.md`, `/docs/querying/prepared-statements.md`, `/docs/advanced/raw-sql.md`

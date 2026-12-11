@@ -111,6 +111,48 @@ describe('better-drizzle/soft-delete', () => {
 		ctx.close();
 	});
 
+	test('applies visibility rules to aggregate, groupBy, and count({ select })', async () => {
+		const ctx = createContext();
+		const client = better(ctx.db, {
+			plugins: [softDelete()],
+		});
+
+		expect(await client.records.aggregate({ count: true })).toEqual({
+			count: 1,
+		});
+		expect(
+			await client.records.aggregate({ count: true, deleted: 'with' }),
+		).toEqual({ count: 2 });
+		expect(
+			await client.records.aggregate({
+				deleted: 'only',
+				max: { name: true },
+				orderBy: { id: 'asc' },
+				take: 5,
+			}),
+		).toEqual({ max: { name: 'Bob' } });
+		expect(
+			await client.records.groupBy({
+				by: ['name'],
+				count: true,
+				orderBy: { name: 'asc' },
+			}),
+		).toEqual([{ count: 1, name: 'Alice' }]);
+		expect(
+			await client.records.groupBy({
+				by: ['name'],
+				deleted: 'with',
+				orderBy: { name: 'asc' },
+			}),
+		).toEqual([{ name: 'Alice' }, { name: 'Bob' }]);
+		expect(
+			await client.records.count({
+				select: { all: true, deletedAt: true },
+			}),
+		).toEqual({ all: 1, deletedAt: 0 });
+		ctx.close();
+	});
+
 	test('soft deletes by default and records deletedBy when available', async () => {
 		const ctx = createContext();
 		const client = better(ctx.db, {

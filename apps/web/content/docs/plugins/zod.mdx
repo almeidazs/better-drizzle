@@ -128,17 +128,20 @@ Validation runs in plugin hooks. `validate` in the plugin options turns each che
 | `update`, `updateMany`, `updateEach` | `true` | `data` and `where` |
 | `upsert` | `true` | `create`, `update`, and `where` |
 | `upsertMany` | `true` | `data` and the conflict `update` |
-| `result` | `true` | results of writes and reads, except `count`, `exists`, `delete`, and `deleteMany` |
+| `result` | `true` | results of writes and reads, except `count`, `exists`, `aggregate`, `groupBy`, `delete`, and `deleteMany` |
 | `findMany`, `findFirst`, `findOne`, `findUnique` | `false` | the query args |
-| `count`, `exists`, `paginate`, `cursor` | `false` | the call args |
+| `count`, `exists`, `paginate`, `cursor` | `false` | the call args (`count` includes its `select`) |
+| `aggregate`, `groupBy` | `false` | the call args: the operators, `by`, `having`, and `orderBy` |
 | `delete`, `deleteMany` | `false` | the call args |
 | `query` | `false` | turns on args validation for every read, `delete`, and `deleteMany` |
 
 Parsed write payloads replace the originals, so coercion and schema transforms reach the database.
 
+For `aggregate` and `groupBy`, each operator accepts only the columns it can read: `sum` and `avg` take numeric columns, and `min` and `max` also take date and text columns. `by` takes one or more columns, never one named like an operator (`count`, `sum`, `avg`, `min`, `max`). Unknown column keys follow `behavior.unknownKeys`, like the other args schemas.
+
 ### Per call
 
-Every delegate operation accepts a typed `validate?: boolean` arg: `findMany`, `findFirst`, `findOne`, `findUnique`, `count`, `exists`, `paginate`, `cursor`, `create`, `createMany`, `update`, `updateMany`, `updateEach`, `upsert`, `upsertMany`, `delete`, and `deleteMany`.
+Every delegate operation accepts a typed `validate?: boolean` arg: `findMany`, `findFirst`, `findOne`, `findUnique`, `count`, `exists`, `aggregate`, `groupBy`, `paginate`, `cursor`, `create`, `createMany`, `update`, `updateMany`, `updateEach`, `upsert`, `upsertMany`, `delete`, and `deleteMany`.
 
 - `validate: false` skips every check for that call, including `result`.
 - `validate: true` forces the payload or args check, and the `result` check where the operation has one.

@@ -2,6 +2,10 @@ import type { AnySchema, BetterTableKey, TableKey } from 'better-drizzle';
 import type { AnyColumn, Table } from 'drizzle-orm';
 import { z } from 'zod';
 
+import {
+	isNumericColumn,
+	isOrderedColumn,
+} from '../../../shared/query/aggregate-columns';
 import { isBinaryUuid } from '../../uuid/shared/binary';
 import type { ZodPluginBehavior, ZodPluginOptions } from '../types';
 
@@ -517,6 +521,18 @@ export const getTableEntry = (registry: TableRegistry, tableName: string) => {
 	return entry;
 };
 
+const createSortSchema = (behavior: ZodPluginBehavior | undefined) =>
+	z.union([
+		z.enum(['asc', 'desc']),
+		applyUnknownKeys(
+			z.object({
+				direction: z.enum(['asc', 'desc']),
+				nulls: z.enum(['first', 'last']).optional(),
+			}),
+			behavior,
+		),
+	]);
+
 /**
  * Builds the table orderBy schema plus a cursor variant: cursor tokens hold
  * scalar row values only, so the cursor variant rejects relation keys even
@@ -531,18 +547,10 @@ export const createOrderBySchemas = (
 	const shape: Record<string, z.ZodTypeAny> = Object.create(null);
 	const cursorShape: Record<string, z.ZodTypeAny> = Object.create(null);
 	const direction = z.enum(['asc', 'desc']);
-	const sortConfig = applyUnknownKeys(
-		z.object({
-			direction,
-			nulls: z.enum(['first', 'last']).optional(),
-		}),
-		behavior,
-	);
+	const sort = createSortSchema(behavior);
 
 	for (const key of scalarKeys)
-		shape[key] = cursorShape[key] = z
-			.union([direction, sortConfig])
-			.optional();
+		shape[key] = cursorShape[key] = sort.optional();
 
 	// Targets register later in the same loop, so one relations resolve lazily.
 	// `_count` is rejected even when unknown keys are stripped.
@@ -892,4 +900,297 @@ export const createQueryResultSchema = (
 		});
 
 	return rowSchema.nullable();
+};
+
+const AGGREGATE_OPERATORS = ['avg', 'count', 'max', 'min', 'sum'] as const;
+
+/** Columns an aggregate can read: real columns that the select schema keeps. */
+const getAggregateKeys = (entry: TableSchemaEntry) =>
+	Object.keys(entry.columns).filter(
+		(key) => key in entry.schemas.select.shape,
+	);
+
+/** Columns `groupBy()` can group by: those not spelled like an operator. */
+const getGroupableKeys = (entry: TableSchemaEntry) =>
+	getAggregateKeys(entry).filter(
+		(key) => !(AGGREGATE_OPERATORS as readonly string[]).includes(key),
+	);
+
+/**
+ * An object over `keys` whose values are `value`. A column outside `allowed`
+ * is still a known key, so it is rejected even when unknown keys are stripped.
+ */
+const createColumnMapSchema = (
+	entry: TableSchemaEntry,
+	allowed: ((column: AnyColumn) => boolean) | undefined,
+	value: z.ZodTypeAny,
+	behavior: ZodPluginBehavior | undefined,
+) => {
+	const shape: Record<string, z.ZodTypeAny> = Object.create(null);
+
+	for (const key of getAggregateKeys(entry))
+		shape[key] = (
+			!allowed || allowed(entry.columns[key] as AnyColumn)
+				? value
+				: z.never()
+		).optional();
+
+	return applyUnknownKeys(z.object(shape), behavior);
+};
+
+/** `count`'s selection: `all` for COUNT(*), columns for non-null counts. */
+export const createCountSelectionSchema = (
+	entry: TableSchemaEntry,
+	behavior: ZodPluginBehavior | undefined,
+) =>
+	createColumnMapSchema(
+		entry,
+		undefined,
+		z.union([z.boolean(), z.literal('distinct')]),
+		behavior,
+	).extend({ all: z.boolean().optional() });
+
+/** The operators `aggregate()` and `groupBy()` share. */
+export const createAggregateOperatorsShape = (
+	entry: TableSchemaEntry,
+	behavior: ZodPluginBehavior | undefined,
+) => {
+	const flag = z.boolean();
+	const ordered = createColumnMapSchema(
+		entry,
+		isOrderedColumn,
+		flag,
+		behavior,
+	);
+	const numeric = createColumnMapSchema(
+		entry,
+		isNumericColumn,
+		flag,
+		behavior,
+	);
+
+	return {
+		avg: numeric.optional(),
+		count: z
+			.union([z.boolean(), createCountSelectionSchema(entry, behavior)])
+			.optional(),
+		max: ordered.optional(),
+		min: ordered.optional(),
+		sum: numeric.optional(),
+	};
+};
+
+/** A comparison on an aggregate value: the value, `null`, or an operator object. */
+const createAggregateFilterSchema = (
+	value: z.ZodTypeAny,
+	behavior: ZodPluginBehavior | undefined,
+) => {
+	const filter: z.ZodTypeAny = z.lazy(() =>
+		applyUnknownKeys(
+			z.object({
+				equals: z.union([value, z.null()]).optional(),
+				gt: value.optional(),
+				gte: value.optional(),
+				in: z.array(value).optional(),
+				lt: value.optional(),
+				lte: value.optional(),
+				not: z.union([value, z.null(), filter]).optional(),
+				notIn: z.array(value).optional(),
+			}),
+			behavior,
+		),
+	);
+
+	return z.union([value, z.null(), filter]);
+};
+
+const isAggregateFilter = (value: unknown) =>
+	isPlainRecord(value) &&
+	AGGREGATE_OPERATORS.some((operator) => operator in value);
+
+/**
+ * `having`: grouped columns take their where filter, aggregates nest by
+ * operator, and top-level `count` filters COUNT(*).
+ */
+export const createHavingSchema = (
+	entry: TableSchemaEntry,
+	behavior: ZodPluginBehavior | undefined,
+) => {
+	const number = createAggregateFilterSchema(z.number(), behavior);
+	const numeric = createAggregateFilterSchema(
+		z.union([z.number(), z.bigint(), z.string()]),
+		behavior,
+	);
+	const shape: Record<string, z.ZodTypeAny> = Object.create(null);
+	const self: z.ZodTypeAny = z.lazy(() => having);
+
+	shape.AND = z.union([self, z.array(self)]).optional();
+	shape.NOT = z.union([self, z.array(self)]).optional();
+	shape.OR = z.union([self, z.array(self)]).optional();
+	shape.count = number.optional();
+
+	for (const key of getAggregateKeys(entry)) {
+		if (key === 'count' || key === 'AND' || key === 'OR' || key === 'NOT')
+			continue;
+		const column = entry.columns[key] as AnyColumn;
+		const columnSchema = entry.schemas.select.shape[key] as z.ZodTypeAny;
+		const unwrapped =
+			columnSchema instanceof z.ZodOptional
+				? (columnSchema.unwrap() as z.ZodTypeAny)
+				: columnSchema;
+		const value =
+			unwrapped instanceof z.ZodNullable
+				? (unwrapped.unwrap() as z.ZodTypeAny)
+				: unwrapped;
+		const ordered = createAggregateFilterSchema(
+			z.union([value, z.number(), z.bigint(), z.string()]),
+			behavior,
+		);
+		const scalar =
+			getArrayDimensions(column) > 0
+				? createArrayFilterSchema(columnSchema as z.ZodTypeAny)
+				: createScalarWhereSchema(columnSchema as z.ZodTypeAny);
+		const aggregates = applyUnknownKeys(
+			z.object({
+				avg: (isNumericColumn(column) ? numeric : z.never()).optional(),
+				count: number.optional(),
+				max: (isOrderedColumn(column) ? ordered : z.never()).optional(),
+				min: (isOrderedColumn(column) ? ordered : z.never()).optional(),
+				sum: (isNumericColumn(column) ? numeric : z.never()).optional(),
+			}),
+			behavior,
+		);
+
+		// Validate each part with its own schema when an object mixes grouped
+		// field comparisons with comparisons on aggregates of that field.
+		const havingAggregates = z
+			.custom<Record<string, unknown>>(isAggregateFilter)
+			.transform(
+				(
+					input,
+				): {
+					aggregate: Record<string, unknown>;
+					grouped?: unknown;
+				} => {
+					const aggregate: Record<string, unknown> =
+						Object.create(null);
+					let grouped: Record<string, unknown> | undefined;
+					for (const name of Object.keys(input))
+						if (
+							(AGGREGATE_OPERATORS as readonly string[]).includes(
+								name,
+							)
+						)
+							aggregate[name] = input[name];
+						else
+							(grouped ??= Object.create(null) as Record<
+								string,
+								unknown
+							>)[name] = input[name];
+					return { aggregate, grouped };
+				},
+			)
+			.pipe(
+				z.object({ aggregate: aggregates, grouped: scalar.optional() }),
+			)
+			.transform(({ aggregate, grouped }) => ({
+				...(grouped as object),
+				...aggregate,
+			}));
+		shape[key] = (
+			(AGGREGATE_OPERATORS as readonly string[]).includes(key)
+				? aggregates
+				: z.union([
+						havingAggregates,
+						z
+							.custom((filter) => !isAggregateFilter(filter))
+							.pipe(scalar),
+					])
+		).optional();
+	}
+
+	const having = applyUnknownKeys(z.object(shape), behavior);
+	return having;
+};
+
+/** The sort of `groupBy()`: grouped columns, or an aggregate of a column. */
+export const createGroupByOrderBySchema = (
+	entry: TableSchemaEntry,
+	behavior: ZodPluginBehavior | undefined,
+) => {
+	const sort = createSortSchema(behavior);
+	const shape: Record<string, z.ZodTypeAny> = Object.create(null);
+	const numeric = createColumnMapSchema(
+		entry,
+		isNumericColumn,
+		sort,
+		behavior,
+	);
+	const ordered = createColumnMapSchema(
+		entry,
+		isOrderedColumn,
+		sort,
+		behavior,
+	);
+
+	for (const key of getGroupableKeys(entry)) shape[key] = sort.optional();
+
+	shape.avg = numeric.optional();
+	shape.count = z
+		.union([sort, createColumnMapSchema(entry, undefined, sort, behavior)])
+		.optional();
+	shape.max = ordered.optional();
+	shape.min = ordered.optional();
+	shape.sum = numeric.optional();
+
+	const field = applyUnknownKeys(z.object(shape), behavior);
+	return z.union([field, z.array(field)]);
+};
+
+/**
+ * `aggregate()`'s arguments: the read arguments that narrow the rows, then
+ * the operators.
+ */
+export const createAggregateArgsSchema = (
+	entry: TableSchemaEntry,
+	behavior: ZodPluginBehavior | undefined,
+	getCursorSchema: (entry: TableSchemaEntry) => z.ZodObject,
+) =>
+	applyUnknownKeys(
+		z.object({
+			...createAggregateOperatorsShape(entry, behavior),
+			cursor: getCursorSchema(entry).optional(),
+			orderBy: entry.schemas.orderBy.optional(),
+			skip: z.number().int().optional(),
+			take: z.number().int().optional(),
+			where: entry.schemas.where.optional(),
+			...createOperationMetaShape(),
+		}),
+		behavior,
+	);
+
+/**
+ * `groupBy()`'s arguments. `by` is required and names one or more groupable
+ * columns; `take` and `skip` count groups, so neither can be negative.
+ */
+export const createGroupByArgsSchema = (
+	entry: TableSchemaEntry,
+	behavior: ZodPluginBehavior | undefined,
+) => {
+	const keys = getGroupableKeys(entry);
+	const by = keys.length ? z.enum(keys as [string, ...string[]]) : z.never();
+
+	return applyUnknownKeys(
+		z.object({
+			...createAggregateOperatorsShape(entry, behavior),
+			by: z.union([by, z.array(by).min(1)]),
+			having: createHavingSchema(entry, behavior).optional(),
+			orderBy: createGroupByOrderBySchema(entry, behavior).optional(),
+			skip: z.number().int().min(0).optional(),
+			take: z.number().int().min(0).optional(),
+			where: entry.schemas.where.optional(),
+			...createOperationMetaShape(),
+		}),
+		behavior,
+	);
 };

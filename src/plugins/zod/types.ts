@@ -104,6 +104,7 @@ export type ZodPluginBehavior = {
  */
 export type ZodPluginValidateOptions = Partial<
 	Record<
+		| 'aggregate'
 		| 'count'
 		| 'create'
 		| 'createMany'
@@ -115,6 +116,7 @@ export type ZodPluginValidateOptions = Partial<
 		| 'findMany'
 		| 'findOne'
 		| 'findUnique'
+		| 'groupBy'
 		| 'paginate'
 		| 'query'
 		| 'result'

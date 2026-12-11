@@ -31,9 +31,9 @@ The `*WithoutWhere` rules only catch a missing `where`. Pair them with `noEmptyW
 | Rule | Fires when | Options |
 | --- | --- | --- |
 | `noUnboundedFindMany` | `findMany` has neither an allowed bound nor a `where` | `allowWithWhere`, `allowWithLimit`, `allowWithTake`, `allowSmallStaticModels`, scope (all flags default to `false`) |
-| `requireExplicitLimit` | the operation has no `take`/`limit` | `operations` (default `['findMany']`), scope |
-| `maxLimit` | the resolved limit is above `value` | `value` (required), `applyTo` (default `['findMany', 'paginate', 'cursor']`), scope |
-| `requireOrderByForLimit` | any read with `take`/`limit` has no `orderBy` | scope |
+| `requireExplicitLimit` | the operation has no `take`/`limit` | `operations` (default `['findMany']`; `'groupBy'` is also accepted), scope |
+| `maxLimit` | the resolved limit is above `value` | `value` (required), `applyTo` (default `['findMany', 'paginate', 'cursor']`; `'groupBy'` is also accepted), scope |
+| `requireOrderByForLimit` | any read with `take`/`limit`, `groupBy` and `aggregate` included, has no `orderBy` | scope |
 | `requireOrderByForPagination` | `paginate` has no `orderBy` | scope |
 | `requireOrderByForCursor` | `cursor` has no `orderBy` | scope |
 | `requireStableOrderByForCursor` | `cursor` orders by columns that don't include `id` | `requirePrimaryKeyInOrderBy` (must be `true` for the rule to fire), `allowAppendPrimaryKey`, scope |
@@ -41,6 +41,42 @@ The `*WithoutWhere` rules only catch a missing `where`. Pair them with `noEmptyW
 | `maxIncludeRelations` | `include` loads more than `value` relations in total, nested ones included | `value` (required), scope |
 
 The resolved limit is `take` or `limit`. With `noUnboundedFindMany`, `allowWithLimit` accepts either `take` or `limit`, and `allowSmallStaticModels` currently behaves like `allowWithWhere`.
+
+## Aggregates and groupBy
+
+These rules read the arguments of `aggregate()` and `groupBy()`. `aggregate()` returns no rows, so it has no limit rules of its own: only `where`, the [sensitive-field](#sensitive-fields) rules, and `requireOrderByForLimit` when it sets `take`.
+
+| Rule | Fires when | Options |
+| --- | --- | --- |
+| `requireWhereForAggregate` | `aggregate` or `groupBy` has no `where` | scope |
+| `requireLimitForGroupBy` | `groupBy` has no `take` | scope |
+| `maxGroupByLimit` | `groupBy` has a `take` above `value` | `value` (required), scope |
+| `requireOrderByForGroupByLimit` | `groupBy` has `take` or `skip` and no `orderBy` | scope |
+
+```ts
+rules({
+	requireWhereForAggregate: 'warn',
+	requireLimitForGroupBy: { level: 'warn', ignoreModels: ['countries'] },
+	maxGroupByLimit: { level: 'error', value: 100 },
+	requireOrderByForGroupByLimit: 'error',
+});
+
+// Violates requireWhereForAggregate, requireLimitForGroupBy:
+await client.orders.groupBy({ by: ['country'], count: true });
+
+// Passes all four:
+await client.orders.groupBy({
+	by: ['country'],
+	count: true,
+	where: { status: 'paid' },
+	orderBy: { count: 'desc' },
+	take: 10,
+});
+```
+
+`requireWhereForAggregate` only catches a missing `where`; add `noEmptyWhere` with `operations: ['aggregate', 'groupBy']` to also catch `where: {}`. `requireOrderByForGroupByLimit` mirrors an error the client already throws for `take` or `skip` without `orderBy`; the rule reports it earlier, with the model and path, and lets you choose the level. `requireOrderByForLimit` also covers `groupBy` and `aggregate` calls that set `take`.
+
+`maxLimit` and `requireExplicitLimit` check `groupBy` only when you list it: `maxLimit: { value: 100, applyTo: ['groupBy'] }` or `requireExplicitLimit: { operations: ['groupBy'] }`. Their defaults are unchanged. `maxGroupByLimit` and `requireLimitForGroupBy` are the dedicated forms.
 
 ## Row locks
 
@@ -104,10 +140,10 @@ Tenant rules read the active `$tenant()` scope when present, falling back to `me
 
 | Rule | Fires when | Options |
 | --- | --- | --- |
-| `noSensitiveSelect` | a read selects, filters, sorts, or cursors on a sensitive field, including nested relations and default full-row reads | `allowWithSensitive`, `withSensitiveArg` (default `'withSensitive'`), scope |
+| `noSensitiveSelect` | a read selects, filters, sorts, or cursors on a sensitive field, including nested relations and default full-row reads; for `aggregate` and `groupBy`, also `count`, `sum`, `avg`, `min`, or `max` on a sensitive field, `by` a sensitive field, and `having` on one | `allowWithSensitive`, `withSensitiveArg` (default `'withSensitive'`), scope |
 | `requireExplicitSensitiveAccessReason` | sensitive access uses `withSensitive: true` but has no reason | `withSensitiveArg` (default `'withSensitive'`), `reasonArg` (default `'reason'`), scope |
 
-The sensitive field names are fixed: `password`, `passwordHash`, `secret`, `secrets`, `token`, `tokens`, `apiKey`, `apiKeys`, and `ssn`. `noSensitiveSelect` also checks implicit full-row projections and nested relation arguments. It examines the structured query arguments; it cannot inspect raw SQL or arbitrary SQL expressions.
+The sensitive field names are fixed: `password`, `passwordHash`, `secret`, `secrets`, `token`, `tokens`, `apiKey`, `apiKeys`, and `ssn`. `noSensitiveSelect` also checks implicit full-row projections and nested relation arguments. Aggregates count as access because `min`, `max`, and `groupBy` return the stored values, and `having`, `where`, and `orderBy` can probe them. It examines the structured query arguments; it cannot inspect raw SQL or arbitrary SQL expressions.
 
 ## Soft delete and system mode
 
