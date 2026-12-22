@@ -1469,6 +1469,19 @@ export const createBoundClient = <
 					return {
 						rowsAffected: (result as { rowCount: number }).rowCount,
 					} satisfies RawExecutionResult;
+				// libsql reports `rowsAffected`, postgres-js a `count` on the row
+				// list, and mysql2 `affectedRows` on the header of its tuple.
+				const affected = Array.isArray(result)
+					? context.dialect === 'mysql'
+						? (result[0] as { affectedRows?: unknown } | undefined)
+								?.affectedRows
+						: (result as { count?: unknown }).count
+					: (result as { rowsAffected?: unknown } | null | undefined)
+							?.rowsAffected;
+				if (typeof affected === 'number')
+					return {
+						rowsAffected: affected,
+					} satisfies RawExecutionResult;
 
 				return {} satisfies RawExecutionResult;
 			},

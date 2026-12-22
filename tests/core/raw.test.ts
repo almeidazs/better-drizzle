@@ -1,8 +1,12 @@
 import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
 
+import { createClient } from '@libsql/client';
 import { defineRelations, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/bun-sqlite';
+import { drizzle as libsql } from 'drizzle-orm/libsql';
+import { int, mysqlTable } from 'drizzle-orm/mysql-core';
+import { drizzle as mysql2 } from 'drizzle-orm/mysql2';
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 import { BetterDrizzleErrorCode, better, definePlugin } from '../../src';
@@ -110,6 +114,47 @@ describe('raw sql', () => {
 			`,
 		).toEqual([{ status: 'active' }]);
 		ctx.close();
+	});
+
+	test('$executeRaw returns the affected row count on libsql', async () => {
+		const client = createClient({ url: ':memory:' });
+		const db = better(libsql({ client, relations }));
+		try {
+			await db.$executeRaw`
+				create table raw_users (id integer primary key, email text, status text)
+			`;
+			const inserted = await db.$executeRaw`
+				insert into raw_users (id, email, status) values
+					(1, 'alice@example.com', 'active'),
+					(2, 'bob@example.com', 'inactive')
+			`;
+			const missed = await db.$executeRaw`
+				delete from raw_users where id = ${99}
+			`;
+
+			expect(inserted).toEqual({ rowsAffected: 2 });
+			expect(missed).toEqual({ rowsAffected: 0 });
+		} finally {
+			client.close();
+		}
+	});
+
+	test('$executeRaw reads the affected row count from the mysql2 tuple', async () => {
+		const client = {
+			execute: async () => [{ affectedRows: 3, insertId: 0 }, undefined],
+			query: async () => [{ affectedRows: 3, insertId: 0 }, undefined],
+		};
+		const raw = mysql2({
+			client: client as never,
+			mode: 'default',
+			relations: defineRelations({
+				users: mysqlTable('raw_users', { id: int('id').primaryKey() }),
+			}),
+		});
+
+		expect(await better(raw).$executeRaw`delete from raw_users`).toEqual({
+			rowsAffected: 3,
+		});
 	});
 
 	test('parameters are safe', async () => {
