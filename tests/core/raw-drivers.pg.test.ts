@@ -104,4 +104,16 @@ for (const driver of drivers)
 
 			expect(rows.map((row) => row.id)).toEqual([2]);
 		});
+
+		test('$executeRaw returns the affected row count', async () => {
+			const updated = await db().$executeRaw`
+				update better_drizzle_raw_drivers set body = 'changed' where id in (${1}, ${2})
+			`;
+			const missed = await db().$executeRaw`
+				delete from better_drizzle_raw_drivers where id = ${99}
+			`;
+
+			expect(updated).toEqual({ rowsAffected: 2 });
+			expect(missed).toEqual({ rowsAffected: 0 });
+		});
 	});
