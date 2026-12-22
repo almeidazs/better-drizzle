@@ -362,6 +362,11 @@ export type TransactionRuntime = {
 export type RuntimeDriver = {
 	/** `true` for Cloudflare D1 (`drizzle-orm/d1`). */
 	d1: boolean;
+	/**
+	 * `true` for libsql (`drizzle-orm/libsql`), whose client keeps no transaction
+	 * open between `run()` calls: root transactions use `db.transaction()`.
+	 */
+	libsql: boolean;
 	/** Most bind parameters one statement accepts. */
 	maxParams: number;
 	/** `false` when `BEGIN`, `COMMIT` and `SAVEPOINT` are not available. */

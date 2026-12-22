@@ -580,6 +580,9 @@ const reserveSqliteTransaction = (key: object, nested: boolean) => {
 	};
 };
 
+const getSqliteConnection = (db: object) =>
+	(db as { $client?: object }).$client ?? db;
+
 const noReservation = {
 	previous: undefined,
 	release() {},
@@ -873,8 +876,14 @@ const runBetterTransaction = async <
 	options: TransactionOptions & { meta?: Meta } = {},
 ): Promise<T> => {
 	const transactionRunner = context.db.transaction;
+	// A nested libsql transaction runs its savepoints on the open transaction.
+	const usesStatements =
+		context.dialect === 'sqlite' &&
+		(!context.driver.libsql ||
+			!context.driver.transactions ||
+			context.transaction !== null);
 	if (
-		context.dialect === 'sqlite'
+		usesStatements
 			? typeof context.db.run !== 'function'
 			: typeof transactionRunner !== 'function'
 	)
@@ -906,10 +915,15 @@ const runBetterTransaction = async <
 				callbackFailed = true;
 				callbackError = error;
 				throw error;
+			} finally {
+				// A nested SQLite transaction settles before its parent does.
+				const child =
+					attemptState && sqliteTransactions.get(attemptState);
+				if (child) await child;
 			}
 		};
 
-		if (context.dialect === 'sqlite') {
+		if (usesStatements) {
 			const transactional = context.driver.transactions;
 			const exec = (statement: SQL) =>
 				transactional ? context.db.run?.(statement) : undefined;
@@ -935,9 +949,7 @@ const runBetterTransaction = async <
 			// Without BEGIN there is no connection state to serialize.
 			const reservation = transactional
 				? reserveSqliteTransaction(
-						context.transaction ??
-							(context.db as { $client?: object }).$client ??
-							context.db,
+						context.transaction ?? getSqliteConnection(context.db),
 						Boolean(context.transaction),
 					)
 				: noReservation;
@@ -978,8 +990,6 @@ const runBetterTransaction = async <
 				);
 
 				const result = await runCallback(attemptClient);
-				const child = sqliteTransactions.get(attemptState);
-				if (child) await child;
 
 				if (attemptState.abortError) throw attemptState.abortError;
 
@@ -1092,8 +1102,16 @@ const runBetterTransaction = async <
 			}
 		}
 
+		const reservation =
+			context.dialect === 'sqlite'
+				? reserveSqliteTransaction(
+						getSqliteConnection(context.db),
+						false,
+					)
+				: noReservation;
 		let committed = false;
 		try {
+			if (reservation.previous) await reservation.previous;
 			const envelope = await transactionRunner?.call(
 				context.db,
 				async (rawTx) => {
@@ -1143,6 +1161,7 @@ const runBetterTransaction = async <
 				getDrizzleTransactionConfig(context, options),
 			);
 			committed = true;
+			reservation.release();
 
 			if (!attemptState || !attemptContext || !attemptClient)
 				throw new BetterDrizzleError({
@@ -1171,6 +1190,7 @@ const runBetterTransaction = async <
 
 			return envelope as T;
 		} catch (error) {
+			reservation.release();
 			if (committed) throw error;
 			if (!attemptState || !attemptContext || !attemptClient)
 				throw BetterDrizzleError.from(error, {

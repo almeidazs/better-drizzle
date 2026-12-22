@@ -49,6 +49,7 @@ describe('cloudflare d1', () => {
 		expect(driverOf(client)).toEqual({
 			acknowledged: false,
 			d1: true,
+			libsql: false,
 			maxParams: 100,
 			transactions: false,
 		});

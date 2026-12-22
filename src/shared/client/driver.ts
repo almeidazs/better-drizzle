@@ -9,17 +9,18 @@ export const D1_MAX_PARAMS = 100;
 const SQLITE_MAX_PARAMS = 32_766;
 const SQL_MAX_PARAMS = 65_535;
 
-const isD1 = (db: unknown) =>
+const getSessionKind = (db: unknown) =>
 	(
 		db as {
 			session?: { constructor?: { [entityKind]?: string } };
 		}
-	).session?.constructor?.[entityKind] === 'SQLiteD1Session';
+	).session?.constructor?.[entityKind];
 
 /**
- * Resolves the driver capabilities of a Drizzle instance. D1 is detected from
- * the Drizzle session, so no option is needed; `transactions: 'none'` turns
- * transactions off for any other SQLite driver that cannot run `BEGIN`.
+ * Resolves the driver capabilities of a Drizzle instance. D1 and libsql are
+ * detected from the Drizzle session, so no option is needed;
+ * `transactions: 'none'` turns transactions off for any other SQLite driver
+ * that cannot run `BEGIN`.
  */
 export const createRuntimeDriver = (
 	db: unknown,
@@ -42,11 +43,13 @@ export const createRuntimeDriver = (
 			operation: 'bootstrap',
 		});
 
-	const d1 = dialect === 'sqlite' && isD1(db);
+	const session = dialect === 'sqlite' ? getSessionKind(db) : undefined;
+	const d1 = session === 'SQLiteD1Session';
 
 	return {
 		acknowledged: transactions === 'none',
 		d1,
+		libsql: session === 'LibSQLSession',
 		maxParams: d1
 			? D1_MAX_PARAMS
 			: dialect === 'sqlite'
