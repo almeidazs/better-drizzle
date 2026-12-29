@@ -13,6 +13,7 @@ export default defineConfig({
 		auth: 'src/plugins/auth/index.ts',
 		cache: 'src/plugins/cache/index.ts',
 		'cache/redis': 'src/plugins/cache/redis/index.ts',
+		oxlint: 'src/plugins/oxlint/index.ts',
 		plugins: 'src/plugins/index.ts',
 		eslint: 'src/plugins/eslint/index.ts',
 		rules: 'src/plugins/rules/index.ts',

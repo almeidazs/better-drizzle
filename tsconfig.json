@@ -21,7 +21,8 @@
 			"better-drizzle/uuid/mysql": ["./src/plugins/uuid/mysql.ts"],
 			"better-drizzle/uuid/sqlite": ["./src/plugins/uuid/sqlite.ts"],
 			"better-drizzle/zod": ["./src/plugins/zod/index.ts"],
-			"better-drizzle/eslint": ["./src/plugins/eslint/index.ts"]
+			"better-drizzle/eslint": ["./src/plugins/eslint/index.ts"],
+			"better-drizzle/oxlint": ["./src/plugins/oxlint/index.ts"]
 		},
 		"resolveJsonModule": true,
 		"esModuleInterop": true,

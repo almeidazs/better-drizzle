@@ -89,6 +89,16 @@
 				"default": "./dist/eslint.cjs"
 			}
 		},
+		"./oxlint": {
+			"import": {
+				"types": "./dist/oxlint.d.ts",
+				"default": "./dist/oxlint.js"
+			},
+			"require": {
+				"types": "./dist/oxlint.d.cts",
+				"default": "./dist/oxlint.cjs"
+			}
+		},
 		"./plugins": {
 			"import": {
 				"types": "./dist/plugins.d.ts",
@@ -197,7 +207,7 @@
 		"docs:dev": "bun run --filter @better-drizzle/web dev",
 		"docs:build": "bun run --filter @better-drizzle/web build",
 		"pack": "bun run build && npm pack --dry-run --ignore-scripts",
-		"test": "bun test tests/core tests/rules tests/eslint tests/timestamps tests/uuid tests/soft-delete tests/tenant tests/zod tests/ata tests/auth tests/cache",
+		"test": "bun test tests/core tests/rules tests/eslint tests/oxlint tests/timestamps tests/uuid tests/soft-delete tests/tenant tests/zod tests/ata tests/auth tests/cache",
 		"test:mysql": "bun test tests/core/where.mysql.test.ts",
 		"test:databases": "bun test .pg.test.ts .mysql.test.ts .redis.test.ts",
 		"test:integration": "bun test tests/core/integration",
@@ -246,6 +256,7 @@
 		"better-auth": "^1.7.0",
 		"drizzle-orm": ">=1.0.0-rc.6 <1.0.0-rc.7",
 		"eslint": "^9",
+		"oxlint": "^1.83.0",
 		"typescript": "^5",
 		"zod": "^3.25.0 || ^4.0.0"
 	},
@@ -254,6 +265,9 @@
 			"optional": true
 		},
 		"eslint": {
+			"optional": true
+		},
+		"oxlint": {
 			"optional": true
 		},
 		"@typescript-eslint/parser": {
