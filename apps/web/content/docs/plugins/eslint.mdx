@@ -1,12 +1,12 @@
 ---
-title: ESLint
+title: ESLint and Oxlint
 description: Static Better Drizzle guardrails for IDE and CI feedback.
 icon: ShieldAlert
-seoTitle: 'ESLint Plugin for Drizzle ORM'
-seoDescription: 'ESLint plugin for Drizzle ORM projects: catch unsafe raw SQL, unbounded reads, and destructive writes in the IDE and CI before they reach production.'
+seoTitle: 'ESLint and Oxlint Plugin for Drizzle ORM'
+seoDescription: 'ESLint and Oxlint plugin for Drizzle ORM projects: catch unsafe raw SQL, unbounded reads, and destructive writes in the IDE and CI before they reach production.'
 ---
 
-`better-drizzle/eslint` is the static surface for Better Drizzle guardrails. It mirrors the directly-checkable subset of `better-drizzle/rules` and is meant for editor feedback and CI, not runtime enforcement.
+`better-drizzle/eslint` is the static surface for Better Drizzle guardrails. It mirrors the directly-checkable subset of `better-drizzle/rules` and is meant for editor feedback and CI, not runtime enforcement. Oxlint users get the same rules from [`better-drizzle/oxlint`](#oxlint).
 
 ## Install
 
@@ -71,9 +71,92 @@ export default [
 
 The package also exports `safe`, `recommended`, and `strict` flat-config arrays.
 
+## Oxlint
+
+`better-drizzle/oxlint` runs the same rules through oxlint's [JS plugins](https://oxc.rs/docs/guide/usage/linter/js-plugins), which oxlint does not yet cover by semver. It needs oxlint 1.83 or later, and neither `eslint` nor `@typescript-eslint/parser`.
+
+<Tabs items={['npm', 'pnpm', 'yarn', 'bun']}>
+
+<Tab value="npm">
+
+```bash
+npm install -D oxlint better-drizzle
+```
+
+</Tab>
+
+<Tab value="pnpm">
+
+```bash
+pnpm add -D oxlint better-drizzle
+```
+
+</Tab>
+
+<Tab value="yarn">
+
+```bash
+yarn add -D oxlint better-drizzle
+```
+
+</Tab>
+
+<Tab value="bun">
+
+```bash
+bun add -d oxlint better-drizzle
+```
+
+</Tab>
+
+</Tabs>
+
+```ts title="oxlint.config.ts"
+import betterDrizzle from 'better-drizzle/oxlint';
+import { defineConfig } from 'oxlint';
+
+export default defineConfig({
+	extends: [betterDrizzle.configs.recommended],
+	rules: {
+		'better-drizzle/max-limit': ['error', { value: 200 }],
+	},
+});
+```
+
+`configs.safe`, `configs.recommended`, and `configs.strict` are oxlint config objects holding `jsPlugins` and `rules`, with the levels in the tables above. They are also named exports.
+
+Pass a preset to `extends` to override single rules. If you spread it into the config instead, a `rules` key of your own replaces all the preset rules, so spread those too:
+
+```ts title="oxlint.config.ts"
+import { recommended } from 'better-drizzle/oxlint';
+import { defineConfig } from 'oxlint';
+
+export default defineConfig({
+	...recommended,
+	rules: {
+		...recommended.rules,
+		'better-drizzle/max-limit': ['error', { value: 200 }],
+	},
+});
+```
+
+A `.oxlintrc.json` cannot import a preset. Load the plugin and list the rules you want:
+
+```json title=".oxlintrc.json"
+{
+	"jsPlugins": ["better-drizzle/oxlint"],
+	"rules": {
+		"better-drizzle/no-delete-many-without-where": "error",
+		"better-drizzle/max-limit": ["error", { "value": 200 }]
+	}
+}
+```
+
+Rule IDs and [rule options](#configuring-rules) are the same as with ESLint.
+
 ## What It Checks
 
-The ESLint plugin only analyzes direct and obvious Better Drizzle call sites such as:
+The plugin, under either linter, only analyzes direct and obvious Better Drizzle call sites such as:
 
 - `client.users.findMany(...)`
 - `client.repository('users').updateMany(...)`
@@ -202,4 +285,4 @@ export default [
 
 ## Boundary
 
-Use `better-drizzle/eslint` when you want immediate feedback in Zed, VS Code, or CI. Use `better-drizzle/rules` when you need runtime enforcement inside the actual Better Drizzle client.
+Use `better-drizzle/eslint` or `better-drizzle/oxlint` when you want immediate feedback in Zed, VS Code, or CI. Use `better-drizzle/rules` when you need runtime enforcement inside the actual Better Drizzle client.

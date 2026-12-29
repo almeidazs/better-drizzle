@@ -32,7 +32,7 @@ await client.users.restore({ where: { id: 1 } }); // plugin-added method
 ## Official plugins
 
 <Cards>
-	<Card title="ESLint" href="/docs/plugins/eslint">
+	<Card title="ESLint and Oxlint" href="/docs/plugins/eslint">
 		Add static guardrails in the IDE and CI for direct Better Drizzle call
 		sites, with rules and options documented on the package page.
 	</Card>
@@ -73,7 +73,7 @@ await client.users.restore({ where: { id: 1 } }); // plugin-added method
 
 | Plugin | Good fit when | Main behavior |
 | --- | --- | --- |
-| ESLint | you want IDE and CI feedback before code runs | flags the statically-checkable subset of Better Drizzle guardrails |
+| ESLint / Oxlint | you want IDE and CI feedback before code runs | flags the statically-checkable subset of Better Drizzle guardrails |
 | Rules | you want runtime guardrails around repository usage | validates raw SQL, destructive writes, limits, lock usage, and context requirements |
 | Zod | you want generated runtime schemas for inputs and results | builds per-table Zod schemas and validates Better Drizzle operations |
 | ATA (experimental) | you want faster validation, or JSON Schema for inputs and results | builds per-table JSON Schemas and validates operations with compiled validators |
@@ -83,7 +83,7 @@ await client.users.restore({ where: { id: 1 } }); // plugin-added method
 | Cache | hot reads should skip the database | caches opted-in reads in Redis and invalidates them after writes |
 | Tenant (experimental) | tenants share tables and must never see each other's rows | filters every statement by tenant columns, stamps them on create, and fails closed |
 
-`better-drizzle/eslint` is intentionally separate from the runtime plugin pipeline. It mirrors the statically-checkable subset of `better-drizzle/rules` for direct call sites, while runtime-only concerns such as transaction state, merged `meta`, and dialect behavior stay in `better-drizzle/rules`.
+`better-drizzle/eslint` and `better-drizzle/oxlint` are intentionally separate from the runtime plugin pipeline. They mirror the statically-checkable subset of `better-drizzle/rules` for direct call sites, while runtime-only concerns such as transaction state, merged `meta`, and dialect behavior stay in `better-drizzle/rules`.
 
 ## What a plugin can do
 
