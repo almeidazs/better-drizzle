@@ -55,6 +55,8 @@ import {
 	countRows,
 	CURSOR_TIEBREAKER,
 	cursorParam,
+	isUnsafeCursorInteger,
+	lossyCursorError,
 	getPgArrayDimensions,
 	getPgArrayElementColumn,
 	orderDirection,
@@ -2579,6 +2581,9 @@ export const buildExistsQuery = <Schema extends AnySchema, Meta>(
 			tableName: tableName as string,
 		},
 		args?.cursor,
+		undefined,
+		undefined,
+		args,
 	);
 	let query = context.db.select({ one: sql`1` }).from(runtime.table);
 
@@ -3994,6 +3999,8 @@ export const buildFastCursorQuery = <Schema extends AnySchema, Meta>(
 	const value = prepared
 		? cursorParam(runtime, cursor as unknown as Placeholder, field)
 		: cursor[field];
+	if (runtime.cursorPrecision?.[field] && isUnsafeCursorInteger(value))
+		throw lossyCursorError(runtime, field);
 	const opposite =
 		(args.after && direction === 'asc') ||
 		(args.before && direction === 'desc')
@@ -4176,6 +4183,8 @@ export const withDefaultCursorOrder = <Schema extends AnySchema, Meta>(
 	args: CursorArgs<Schema, BetterTableKey<Schema>, Meta>,
 ) => {
 	const runtime = getTableRuntime(context, tableName as string);
+	if (runtime.lossyPrimaryKey)
+		throw lossyCursorError(runtime, runtime.lossyPrimaryKey);
 	const fields: string[] = [];
 	let entries: Record<string, unknown>[] = args.orderBy
 		? Array.isArray(args.orderBy)

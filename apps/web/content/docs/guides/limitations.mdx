@@ -61,6 +61,7 @@ Rename the relation or column to avoid the collision. The `_count` alias was a d
 
 - `paginate()` takes `page` and `perPage`, or `limit` and `skip`. `page` computes `skip`, so the two cannot be combined.
 - `cursor()` takes `limit` and one of `after` or `before`. Without `orderBy` it pages by primary key ascending. When you sort by another column, end the `orderBy` with a unique column so pages cannot overlap or skip rows. Relation keys in `orderBy` throw `INVALID_ARGS`; use `paginate()` for pages sorted by a relation.
+- `cursor()` rejects tables whose primary key is read with less precision than it is stored, such as a PostgreSQL `timestamp` in `date` mode without `precision: 3`, with `INVALID_ARGS`. Other columns like that can be sorted by; see [columns with more precision than JavaScript](/docs/querying/pagination#columns-with-more-precision-than-javascript).
 
 ## Transforms apply to the root query only
 

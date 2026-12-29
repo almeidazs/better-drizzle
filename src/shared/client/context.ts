@@ -17,6 +17,7 @@ import type {
 	BetterClientOptions,
 	BetterMeta,
 	BetterTableKey,
+	CursorPrecision,
 	PluginHookKind,
 	PluginModelRelation,
 	PluginRuntimeBucket,
@@ -162,6 +163,56 @@ const getKeys = (table: Table, columns: Record<string, AnyColumn>) => {
 	return { primaryKey, uniqueKeys };
 };
 
+// A double keeps every decimal of up to 15 significant digits.
+const EXACT_DIGITS = 15;
+
+const getColumnPrecision = (column: AnyColumn): CursorPrecision | undefined => {
+	const { columnType, dimensions, fsp, precision } = column as unknown as {
+		columnType: string;
+		dimensions?: number;
+		fsp?: number;
+		precision?: number;
+	};
+	if (dimensions) return;
+	switch (columnType) {
+		case 'PgTimestamp':
+			return precision === undefined || precision > 3
+				? 'date'
+				: undefined;
+		case 'MySqlDateTime':
+		case 'MySqlTimestamp':
+			return fsp !== undefined && fsp > 3 ? 'date' : undefined;
+		case 'MySqlFloat':
+			return 'float';
+		case 'PgNumericNumber':
+			return precision === undefined || precision > EXACT_DIGITS
+				? 'decimal'
+				: undefined;
+		case 'MySqlDecimalNumber':
+			// MySQL reads a bare `decimal` as `decimal(10, 0)`.
+			return precision !== undefined && precision > EXACT_DIGITS
+				? 'decimal'
+				: undefined;
+		case 'MySqlBigInt53':
+		case 'MySqlSerial':
+		case 'PgBigInt53':
+		case 'PgBigSerial53':
+			return 'integer';
+	}
+};
+
+const getCursorPrecision = (columns: Record<string, AnyColumn>) => {
+	let lossy: Record<string, CursorPrecision> | undefined;
+	for (const key in columns) {
+		const precision = getColumnPrecision(columns[key] as AnyColumn);
+		if (precision)
+			(lossy ??= Object.create(null) as Record<string, CursorPrecision>)[
+				key
+			] = precision;
+	}
+	return lossy;
+};
+
 const findRuntime = (tables: Record<string, TableRuntime>, name: string) => {
 	const runtime = tables[name];
 	if (runtime) return runtime;
@@ -302,6 +353,7 @@ export const createRuntimeContext = <
 				Object.keys(columns).find((key) => columns[key] === column) ??
 				column.name,
 		);
+		const cursorPrecision = getCursorPrecision(columns);
 		const model = {
 			columns,
 			dbName,
@@ -316,10 +368,18 @@ export const createRuntimeContext = <
 
 		tables[tableName] = {
 			columns,
+			cursorPrecision,
 			dbName,
 			hasColumn(column: string) {
 				return column in this.columns;
 			},
+			lossyPrimaryKey: cursorPrecision
+				? primaryKeyFields.find(
+						(key) =>
+							cursorPrecision[key] !== undefined &&
+							cursorPrecision[key] !== 'integer',
+					)
+				: undefined,
 			model,
 			primaryKey,
 			primaryKeyFields,
