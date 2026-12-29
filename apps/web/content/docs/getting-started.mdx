@@ -197,6 +197,8 @@ const db = drizzle({ connection: process.env.DATABASE_URL!, relations });
 export const client = better(db);
 ```
 
+Without a server, for example in tests, create the same client on [PGlite](/docs/guides/testing-postgresql#unit-tests-on-pglite) with `drizzle-orm/pglite`.
+
 </Tab>
 
 <Tab value="MySQL">

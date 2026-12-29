@@ -193,6 +193,18 @@ D1 is detected automatically from `drizzle-orm/d1`. It reports as SQLite, with t
 
 See [Cloudflare D1](/docs/guides/cloudflare-d1).
 
+## PGlite
+
+`drizzle-orm/pglite` (in-process PostgreSQL) is supported and tested with `@electric-sql/pglite` 0.6. It reports as PostgreSQL, so the PostgreSQL columns on this page apply, with these differences:
+
+| Capability | PGlite |
+| --- | --- |
+| row locks | Accepted; one connection, so blocking, `skipLocked`, and `noWait` cannot be observed |
+| root client query inside `transaction()` | Waits for the transaction to end; query through `tx` |
+| named server-side statements (`.prepare(name)`) | Name ignored |
+
+See [testing on PGlite](/docs/guides/testing-postgresql#unit-tests-on-pglite).
+
 ## Row locks
 
 | Capability | PostgreSQL | SQLite | MySQL |
