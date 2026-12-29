@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 
+import { PGlite } from '@electric-sql/pglite';
 import { defineRelations, sql } from 'drizzle-orm';
 import { drizzle as nodePostgres } from 'drizzle-orm/node-postgres';
 import { integer, pgTable, text } from 'drizzle-orm/pg-core';
+import { drizzle as pglite } from 'drizzle-orm/pglite';
 import { drizzle as postgresJs } from 'drizzle-orm/postgres-js';
 import { Pool } from 'pg';
 import postgres from 'postgres';
@@ -19,6 +21,7 @@ const DATABASE_URL = process.env.DATABASE_URL;
 const drivers = [
 	{
 		name: 'node-postgres',
+		skip: !DATABASE_URL,
 		connect: () => {
 			const pool = new Pool({ connectionString: DATABASE_URL });
 			return {
@@ -31,6 +34,7 @@ const drivers = [
 	},
 	{
 		name: 'postgres-js',
+		skip: !DATABASE_URL,
 		connect: () => {
 			const client = postgres(DATABASE_URL!, { onnotice: () => {} });
 			return {
@@ -41,10 +45,23 @@ const drivers = [
 			};
 		},
 	},
+	{
+		name: 'pglite',
+		skip: false,
+		connect: () => {
+			const client = new PGlite();
+			return {
+				close: () => client.close(),
+				db: better(pglite({ client, relations }), {
+					raw: { allowUnsafe: true },
+				}),
+			};
+		},
+	},
 ] as const;
 
 for (const driver of drivers)
-	describe.skipIf(!DATABASE_URL)(`raw reads (${driver.name})`, () => {
+	describe.skipIf(driver.skip)(`raw reads (${driver.name})`, () => {
 		let connection: ReturnType<(typeof driver)['connect']>;
 		const db = () => connection.db;
 

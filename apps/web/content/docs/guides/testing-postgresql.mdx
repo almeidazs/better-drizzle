@@ -1,6 +1,6 @@
 ---
 title: Testing on PostgreSQL
-description: Isolate tests on a shared database with rolled-back transactions and run PostgreSQL-only suites.
+description: Run tests on in-memory PGlite, isolate them with rolled-back transactions, and run PostgreSQL-only suites.
 icon: FlaskConical
 seoTitle: 'Testing on a Shared PostgreSQL'
 seoDescription: 'Isolate Drizzle ORM tests on a shared PostgreSQL database with rolled-back transactions, and run JSONB, array, and lock tests only when DATABASE_URL is set.'
@@ -65,11 +65,102 @@ For SQLite in memory, a fresh database per test is usually simpler than this pat
 
 <Dialect only="postgresql">
 
+## Unit tests on PGlite
+
+[PGlite](https://pglite.dev) is PostgreSQL compiled to WebAssembly. It runs inside the test process and keeps the database in memory, so tests need no server, container, or `DATABASE_URL`. better-drizzle runs its PostgreSQL compatibility matrix on it through `drizzle-orm/pglite`.
+
+```bash
+bun add -d @electric-sql/pglite
+```
+
+Create the database once per test file and apply your schema with DDL, or with your migrations through `migrate()` from `drizzle-orm/pglite/migrator`:
+
+```ts title="tests/pglite.ts"
+import { PGlite } from '@electric-sql/pglite';
+import { better } from 'better-drizzle';
+import { drizzle } from 'drizzle-orm/pglite';
+import { relations } from '../src/db/relations';
+
+export const createTestDatabase = async () => {
+	const pglite = new PGlite();
+
+	await pglite.exec(`
+		create table users (
+			id integer primary key generated always as identity,
+			email text not null unique,
+			name text not null,
+			active boolean not null default true
+		);
+		create table posts (
+			id integer primary key generated always as identity,
+			author_id integer not null references users (id),
+			title text not null,
+			published boolean not null default false
+		);
+	`);
+
+	return {
+		client: better(drizzle({ client: pglite, relations })),
+		close: () => pglite.close(),
+	};
+};
+```
+
+The tables match the [getting started](/docs/getting-started#define-a-schema) schema. Each test then runs inside `rollbackAfter` from the section above:
+
+```ts title="tests/users.test.ts"
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { createTestDatabase } from './pglite';
+import { rollbackAfter } from './rollback';
+
+let database: Awaited<ReturnType<typeof createTestDatabase>>;
+
+beforeAll(async () => {
+	database = await createTestDatabase();
+});
+
+afterAll(async () => {
+	await database?.close();
+});
+
+test('returns the created user with its posts', async () => {
+	await rollbackAfter(database.client, async (tx) => {
+		const user = await tx.users.create({
+			data: { email: 'ada@example.com', name: 'Ada' },
+		});
+		await tx.posts.create({
+			data: { authorId: user!.id, title: 'Engines' },
+		});
+
+		const found = await tx.users.findUnique({
+			where: { id: user!.id },
+			include: { posts: true },
+		});
+
+		expect(found?.posts.map((post) => post.title)).toEqual(['Engines']);
+	});
+});
+```
+
+### Where PGlite differs from a server
+
+PGlite has **one connection**:
+
+- A query on the root client inside `transaction(...)` waits for that transaction to end, so awaiting it there never resolves. Always query through `tx`.
+- Row locks cannot be tested for behavior. PostgreSQL accepts `lock`, `skipLocked`, and `noWait`, but there is no second connection to block or skip. Test locking and other concurrency against a real server.
+- Named prepared statements (`.prepare(name)`) run, but the name is ignored.
+
+A real server is still the reference for your PostgreSQL version, extensions, and production driver.
+
+</Dialect>
+
+<Dialect only="postgresql">
+
 ## PostgreSQL-only features
 
 Some features cannot run on SQLite: [JSONB filters](/docs/querying/jsonb), [array filters](/docs/querying/arrays), and [row locks](/docs/advanced/locks). On SQLite they fail fast (`JSONB_QUERY_UNSUPPORTED`, `ARRAY_QUERY_UNSUPPORTED`, `LOCK_NOT_SUPPORTED`) instead of running a different query.
 
-Put these tests in separate files that run only when `DATABASE_URL` is set. Local runs without a database skip them, and CI runs them against a real server:
+[PGlite](#unit-tests-on-pglite) runs these features too, except for lock contention. To test them against a real server, put the tests in separate files that run only when `DATABASE_URL` is set. Local runs without a database skip them, and CI runs them against the server:
 
 ```ts title="tests/posts.pg.test.ts"
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
