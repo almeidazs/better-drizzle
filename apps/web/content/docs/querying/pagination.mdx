@@ -189,6 +189,36 @@ Cursor tokens hold only the row's own column values, so `cursor()` throws
 [relation key](/docs/querying/reads#ordering-by-relations). Use `paginate()` for
 pages sorted by a relation.
 
+### Columns with more precision than JavaScript
+
+Some columns store more precision than the value your code reads. A default
+PostgreSQL `timestamp` keeps microseconds, but a JavaScript `Date` keeps
+milliseconds. For these columns `cursor()` and `findMany({ cursor })` find the
+cursor row by the primary key in the token and compare with its stored value, so
+no row is repeated or skipped:
+
+| Column | Affected when |
+| --- | --- |
+| PostgreSQL `timestamp` in `date` mode | `precision` is unset or above 3 |
+| MySQL `timestamp` and `datetime` in `date` mode | `fsp` is above 3 |
+| MySQL `float` | always |
+| `numeric` and `decimal` in `number` mode | the precision is above 15, or unset on PostgreSQL |
+| `bigint` in `number` mode | the cursor value is not a safe integer |
+
+If the cursor row was deleted or its value changed, or if the token does not
+include the whole primary key, the comparison uses the token value. Rows that
+share that rounded value can then repeat or be skipped.
+
+Two cases throw `INVALID_ARGS`:
+
+- The primary key itself is affected, because the token cannot identify its row.
+  `cursor()` rejects the table from the first page, except for a `bigint` key,
+  which is rejected only when the cursor value is not a safe integer. Use
+  `mode: 'string'` or `mode: 'bigint'`, or `precision: 3` (`fsp: 3` on MySQL) for
+  timestamps.
+- A [prepared](/docs/querying/prepared-statements) cursor receives an unsafe
+  integer for a `bigint` column in `number` mode.
+
 ## Pagination with projection
 
 Both helpers accept the same `select` / `include` as a normal read:

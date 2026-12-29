@@ -48,6 +48,11 @@ import { getTableRuntime } from '../client/context';
 import { scopePredicate } from '../client/scopes';
 import { warnLegacyCount } from '../deprecations';
 import { BetterDrizzleError, BetterDrizzleErrorCode } from '../errors';
+import {
+	isUnsafeCursorInteger,
+	lossyCursorError,
+	storedCursorValue,
+} from './cursor-precision';
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
 	typeof value === 'object' &&
@@ -1914,6 +1919,7 @@ export const cursorParam = (
 	optional = false,
 ) => {
 	const column = runtime.columns[key] as AnyColumn;
+	const integer = runtime.cursorPrecision?.[key] === 'integer';
 	return sql.param(
 		cursor,
 		Object.create(column, {
@@ -1931,6 +1937,9 @@ export const cursorParam = (
 							operation: 'cursor',
 							table: runtime.dbName,
 						});
+					// The prepared SQL compares this param as is.
+					if (integer && isUnsafeCursorInteger(field))
+						throw lossyCursorError(runtime, key);
 					return column.mapToDriverValue(field);
 				},
 			},
@@ -1978,6 +1987,7 @@ const cursorParamValues = (
  * @param cursor  - The cursor position (column name and value).
  * @param orderBy - The sort specification used to determine direction.
  * @param take    - The take value; negative values reverse the cursor direction.
+ * @param rootArgs - The root query arguments, for scope overrides.
  * @returns A Drizzle SQL expression, or `undefined` when no cursor is provided.
  */
 export const compileCursorWhere = <Schema extends AnySchema, Meta>(
@@ -1985,6 +1995,7 @@ export const compileCursorWhere = <Schema extends AnySchema, Meta>(
 	cursor?: CursorInput<Schema, BetterTableKey<Schema>> | Placeholder,
 	orderBy?: OrderByInput<Schema, BetterTableKey<Schema>>,
 	take?: unknown,
+	rootArgs: object | undefined = context.rootArgs,
 ) => {
 	if (!cursor) return;
 	const backwards = typeof take === 'number' && take < 0;
@@ -1993,6 +2004,7 @@ export const compileCursorWhere = <Schema extends AnySchema, Meta>(
 		cursor instanceof Placeholder
 			? cursorParamValues(context.runtime, cursor, orderBy)
 			: (cursor as Record<string, unknown>);
+	const precision = context.runtime.cursorPrecision;
 	const orderedFields: Array<{
 		column: (typeof context.runtime.columns)[string];
 		value: unknown;
@@ -2050,7 +2062,15 @@ export const compileCursorWhere = <Schema extends AnySchema, Meta>(
 					column,
 					direction,
 					nulls,
-					value: values[key],
+					value: precision?.[key]
+						? storedCursorValue(
+								context,
+								cursor,
+								values,
+								key,
+								rootArgs,
+							)
+						: values[key],
 				});
 			}
 
@@ -2070,7 +2090,9 @@ export const compileCursorWhere = <Schema extends AnySchema, Meta>(
 						: backwards
 							? 'last'
 							: 'first',
-				value: values[key],
+				value: precision?.[key]
+					? storedCursorValue(context, cursor, values, key, rootArgs)
+					: values[key],
 			});
 			break;
 		}
@@ -2139,7 +2161,13 @@ export const buildCountQuery = <Schema extends AnySchema, Meta>(
 		whereContext,
 		where as CompilableWhere | undefined,
 	);
-	const cursorPredicate = compileCursorWhere(whereContext, cursor);
+	const cursorPredicate = compileCursorWhere(
+		whereContext,
+		cursor,
+		undefined,
+		undefined,
+		rootArgs,
+	);
 	const mergedPredicate = and(
 		predicate,
 		cursorPredicate,
@@ -2175,7 +2203,13 @@ export const countRows = async <Schema extends AnySchema, Meta>(
 		whereContext,
 		where as CompilableWhere | undefined,
 	);
-	const cursorPredicate = compileCursorWhere(whereContext, cursor);
+	const cursorPredicate = compileCursorWhere(
+		whereContext,
+		cursor,
+		undefined,
+		undefined,
+		rootArgs,
+	);
 	const mergedPredicate = and(
 		predicate,
 		cursorPredicate,

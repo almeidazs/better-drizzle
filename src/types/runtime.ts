@@ -173,16 +173,30 @@ export type RuntimeClientExtensionFactory = (
 export type RuntimeSchema = Record<string, BetterRelationalConfig>;
 
 /**
+ * How a column loses precision in JavaScript. `integer` (a 64-bit integer read
+ * as a number) is exact up to `Number.MAX_SAFE_INTEGER`, so it depends on the
+ * value; the others always count as lossy.
+ */
+export type CursorPrecision = 'date' | 'decimal' | 'float' | 'integer';
+
+/**
  * Precomputed per-table metadata used at runtime for query compilation,
  * relation resolution, and plugin operations.
  */
 export type TableRuntime = {
 	/** Map of column name to Drizzle column instance. */
 	columns: Record<string, AnyColumn>;
+	/**
+	 * Columns that are read back with less precision than they are stored, by
+	 * column key; `undefined` when the table has none.
+	 */
+	cursorPrecision: Record<string, CursorPrecision> | undefined;
 	/** The database table name. */
 	dbName: string;
 	/** Checks whether a column with the given name exists on this table. */
 	hasColumn(column: string): boolean;
+	/** First primary key field no cursor token can identify a row by, if any. */
+	lossyPrimaryKey: string | undefined;
 	/** Plugin model info descriptor for this table. */
 	model: PluginModelInfo;
 	/** Primary key columns. */
